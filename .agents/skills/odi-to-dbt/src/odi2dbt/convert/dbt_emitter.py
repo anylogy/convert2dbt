@@ -27,6 +27,20 @@ from odi2dbt.models.proposal import HierarchyProposal
 
 _HASH_PLACEHOLDER = "__CONTENT_HASH_PLACEHOLDER__"
 _HASH_LINE_RE = re.compile(r"^(?:--|#) Content-SHA256:\s*([0-9a-f]{64})\s*$", re.MULTILINE)
+_ANY_HASH_LINE_RE = re.compile(r"^(?:--|#) Content-SHA256:[ \t]*(.*)$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class ProvenanceHeader:
+    has_hash_marker: bool
+    hash_valid: bool
+    recorded_hash: str = ""
+    folder: str = ""
+    package: str = ""
+    mapping: str = ""
+    reusable_mapping: str = ""
+    datastore: str = ""
+    source_sha256: str = ""
 
 
 class PathContainmentError(ValueError):
@@ -261,6 +275,78 @@ def has_stale_content_hash(text: str) -> bool:
     recorded = match.group(1)
     reconstructed = text.replace(recorded, _HASH_PLACEHOLDER, 1)
     return hashlib.sha256(reconstructed.encode("utf-8")).hexdigest() != recorded
+
+
+def parse_provenance_header(text: str) -> ProvenanceHeader:
+    """Parse odi2dbt provenance metadata and verify the Content-SHA256 header."""
+    match = _HASH_LINE_RE.search(text)
+    if match is not None:
+        recorded_hash = match.group(1)
+        reconstructed = text[: match.start(1)] + _HASH_PLACEHOLDER + text[match.end(1) :]
+        hash_valid = hashlib.sha256(reconstructed.encode("utf-8")).hexdigest() == recorded_hash
+        header_block = text[: match.start()]
+    else:
+        any_match = _ANY_HASH_LINE_RE.search(text)
+        if any_match is None:
+            return ProvenanceHeader(has_hash_marker=False, hash_valid=False)
+        recorded_hash = any_match.group(1).strip()
+        hash_valid = False
+        header_block = text[: any_match.start()]
+
+    folder = ""
+    package = ""
+    mapping = ""
+    reusable_mapping = ""
+    datastore = ""
+    source_sha256 = ""
+
+    for line in header_block.splitlines():
+        if line.startswith("--"):
+            rest = line[2:].lstrip(" \t")
+        elif line.startswith("#"):
+            rest = line[1:].lstrip(" \t")
+        else:
+            continue
+
+        if not rest.startswith("Source:"):
+            continue
+        meta = escaping.unescape_jinja_text(rest[len("Source:") :].strip())
+        for part in meta.split(" | "):
+            seg = part.strip()
+            if seg.startswith("SHA256:"):
+                val = seg[len("SHA256:") :].strip()
+                source_sha256 = "" if val == "-" else val
+            elif seg.startswith("Source SHA256:"):
+                val = seg[len("Source SHA256:") :].strip()
+                source_sha256 = "" if val == "-" else val
+            else:
+                key, sep, val = seg.partition("=")
+                if not sep:
+                    continue
+                k = key.strip()
+                v = val.strip()
+                if k == "folder":
+                    folder = v
+                elif k == "package":
+                    package = "" if v == "-" else v
+                elif k == "mapping":
+                    mapping = v
+                elif k == "reusable_mapping":
+                    reusable_mapping = v
+                elif k == "datastore":
+                    datastore = v
+
+    return ProvenanceHeader(
+        has_hash_marker=True,
+        hash_valid=hash_valid,
+        recorded_hash=recorded_hash,
+        folder=folder,
+        package=package,
+        mapping=mapping,
+        reusable_mapping=reusable_mapping,
+        datastore=datastore,
+        source_sha256=source_sha256,
+    )
 
 
 def safe_resolve_target(root_dir: Path, relative_path: Path, *, source_artifact: str = "-") -> Path:

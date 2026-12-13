@@ -145,7 +145,12 @@ from odi2dbt.state.ledger import (
 )
 from odi2dbt.validate.dbt_jinja import snapshot_name
 from odi2dbt.validate.dbt_validator import find_dbt_executable, validate_dbt_compile
-from odi2dbt.validate.provenance_check import check_provenance_hashes
+from odi2dbt.validate.provenance_check import (
+    DriftStatus,
+    IrSourceIndex,
+    audit_drift,
+    check_provenance_hashes,
+)
 from odi2dbt.validate.recce_runner import run_recce_checks
 from odi2dbt.validate.static_validator import provenance_mapping, validate_dbt_project_static
 
@@ -3322,6 +3327,70 @@ def _cmd_dag_manifests(args: argparse.Namespace) -> int:
     return 1 if result.problems else 0
 
 
+def _cmd_verify_drift(args: argparse.Namespace) -> int:
+    """Read-only drift audit of generated dbt and Airflow DAG files against headers and IR."""
+    dbt_dir = Path(args.dbt_dir).expanduser().resolve()
+    if not dbt_dir.is_dir():
+        print(f"error: dbt directory not found: {args.dbt_dir}", file=sys.stderr)
+        return 2
+
+    dags_dir: Path | None = None
+    if args.airflow_dags_dir:
+        dags_dir = Path(args.airflow_dags_dir).expanduser().resolve()
+        if not dags_dir.is_dir():
+            print(
+                f"error: Airflow DAG directory not found: {args.airflow_dags_dir}",
+                file=sys.stderr,
+            )
+            return 2
+
+    ir_dir: Path | None = None
+    ir_index: IrSourceIndex | None = None
+    if args.ir_dir:
+        ir_dir = Path(args.ir_dir).expanduser().resolve()
+        if not ir_dir.is_dir():
+            print(f"error: IR directory not found: {args.ir_dir}", file=sys.stderr)
+            return 2
+        try:
+            mappings, _packages = _load_mappings_and_packages(ir_dir)
+            reusables = _load_reusable_mappings(ir_dir)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        ir_index = IrSourceIndex.from_ir(mappings, reusables)
+
+    report = audit_drift(
+        dbt_dir,
+        airflow_dags_dir=dags_dir,
+        ir_dir=ir_dir,
+        ir_index=ir_index,
+    )
+    counts = report.counts
+    payload: dict[str, Any] = {
+        "status": "DRIFT" if report.has_drift else "CLEAN",
+        "dbt_dir": str(report.dbt_dir),
+        "airflow_dags_dir": str(report.airflow_dags_dir) if report.airflow_dags_dir else "-",
+        "ir_dir": str(report.ir_dir) if report.ir_dir else "-",
+        "total_files": len(report.entries),
+        "tracked_files": report.tracked_count,
+        "clean": counts[DriftStatus.CLEAN],
+        "edited": counts[DriftStatus.EDITED],
+        "stale": counts[DriftStatus.STALE],
+        "stale_edited": counts[DriftStatus.STALE_EDITED],
+        "no_header": counts[DriftStatus.NO_HEADER],
+        "files": [entry.to_row() for entry in report.entries],
+    }
+    print(
+        format_output(
+            payload,
+            args.format,
+            fields=_parse_fields(args.fields),
+            list_keys=("files",),
+        )
+    )
+    return 1 if report.has_drift else 0
+
+
 def signoff_request_path(state_db: Path, request_sha256: str) -> Path:
     """Where ``signoff`` writes the request a person signs (signature: ``+ .sig``)."""
     root = state_db.expanduser().resolve().parent / "signoffs"
@@ -3918,6 +3987,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_dm.add_argument("--format", choices=["toon", "json", "md"], default="toon")
     p_dm.add_argument("--fields", help="Comma-separated fields to project")
     p_dm.set_defaults(func=_cmd_dag_manifests)
+
+    p_vd = sub.add_parser(
+        "verify-drift",
+        help=(
+            "Read-only audit of generated .sql/.yml/.py files for manual edits and IR "
+            "source_sha256 staleness; exits 0 only when all tracked files are clean"
+        ),
+    )
+    p_vd.add_argument("--dbt-dir", required=True, help="Generated dbt-core v1 project directory")
+    p_vd.add_argument(
+        "--airflow-dags-dir",
+        default=None,
+        help="Optional separate Airflow DAG directory",
+    )
+    p_vd.add_argument(
+        "--ir-dir",
+        default=None,
+        help="Optional normalized IR directory to check source_sha256 staleness",
+    )
+    p_vd.add_argument("--format", choices=["toon", "json", "md"], default="toon")
+    p_vd.add_argument("--fields", help="Comma-separated fields to project")
+    p_vd.set_defaults(func=_cmd_verify_drift)
 
     p_so = sub.add_parser(
         "signoff",

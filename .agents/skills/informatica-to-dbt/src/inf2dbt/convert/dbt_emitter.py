@@ -33,8 +33,22 @@ _TEMPLATES_DIR = _resolve_templates_dir()
 _HASH_MARKER_RE = re.compile(
     r"^(?:--|#) inf2dbt-hash: (v2:)?([0-9a-f]{16})[ \t]*$", re.MULTILINE
 )
+_ANY_HASH_LINE_RE = re.compile(r"^(?:--|#) inf2dbt-hash:[ \t]*(.*)$", re.MULTILINE)
 _HEADER_LINE_RE = re.compile(r"^(?:--|#) (?:Source: |Engine: |Complexity: |inf2dbt-hash: )")
 _SQL_TAGS_RE = re.compile(r"tags=\[([^\]]*)\]")
+
+
+@dataclass(frozen=True)
+class ProvenanceHeader:
+    has_hash_marker: bool
+    hash_valid: bool
+    hash_version: str = ""
+    recorded_hash: str = ""
+    folder: str = ""
+    workflow: str = ""
+    mapping: str = ""
+    engine: str = ""
+    source_sha256: str = ""
 
 
 @dataclass
@@ -270,6 +284,73 @@ def is_generator_owned(text: str) -> bool:
 def has_stale_provenance_hash(text: str) -> bool:
     """True if text carries an inf2dbt hash marker that no longer matches its content."""
     return _HASH_MARKER_RE.search(text) is not None and not is_generator_owned(text)
+
+
+def parse_provenance_header(text: str) -> ProvenanceHeader:
+    """Parse inf2dbt provenance metadata and verify the content hash marker."""
+    match = _HASH_MARKER_RE.search(text)
+    if match is not None:
+        hash_version = "v2" if match.group(1) else "v1"
+        recorded_hash = match.group(2)
+        hash_valid = is_generator_owned(text)
+        header_block = text[: match.start()]
+    else:
+        any_match = _ANY_HASH_LINE_RE.search(text)
+        if any_match is None:
+            return ProvenanceHeader(has_hash_marker=False, hash_valid=False)
+        hash_version = ""
+        recorded_hash = any_match.group(1).strip()
+        hash_valid = False
+        header_block = text[: any_match.start()]
+
+    folder = ""
+    workflow = ""
+    mapping = ""
+    engine = ""
+    source_sha256 = ""
+
+    for line in header_block.splitlines():
+        if line.startswith("-- "):
+            rest = line[3:]
+        elif line.startswith("# "):
+            rest = line[2:]
+        else:
+            continue
+
+        if rest.startswith("Source: "):
+            meta = escaping.unescape_jinja_text(rest[len("Source: ") :])
+            for part in meta.split(" | "):
+                key, sep, val = part.partition("=")
+                if not sep:
+                    continue
+                k = key.strip()
+                v = val.strip()
+                if k == "folder":
+                    folder = v
+                elif k == "workflow":
+                    workflow = v
+                elif k == "mapping":
+                    mapping = v
+        elif rest.startswith(("Complexity: ", "Engine: ", "Source SHA256: ")):
+            detail = escaping.unescape_jinja_text(rest)
+            for part in detail.split(" | "):
+                seg = part.strip()
+                if seg.startswith("Engine: "):
+                    engine = seg[len("Engine: ") :].strip()
+                elif seg.startswith("Source SHA256: "):
+                    source_sha256 = seg[len("Source SHA256: ") :].strip()
+
+    return ProvenanceHeader(
+        has_hash_marker=True,
+        hash_valid=hash_valid,
+        hash_version=hash_version,
+        recorded_hash=recorded_hash,
+        folder=folder,
+        workflow=workflow,
+        mapping=mapping,
+        engine=engine,
+        source_sha256=source_sha256,
+    )
 
 
 def _parse_source_line(text: str) -> dict[str, str]:

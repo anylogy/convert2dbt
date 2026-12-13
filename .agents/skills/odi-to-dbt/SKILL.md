@@ -157,6 +157,7 @@ Exit code 0 means every requested mapping is `CONVERTED` with zero `ERROR` diagn
 Exit code 1 means `result: FAILED` (an `ERROR` diagnostic, an unapproved/modified proposal, seal mismatch, or `--target-dialect` mismatch refusal `ODI-GEN-010`, a `PARTIAL`/`FAILED` mapping, or a skipped hand-edited file); uncaught errors exit 1 and argparse usage errors exit 2.
 Shared files (`sources.yml`, `models.yml`, vars, `selectors.yml`) are rebuilt from all approved proposals in the directory, so converting one mapping never drops another's entries.
 Files a person edited after generation are skipped and reported; overwrite them with `--force` only when the user says so.
+Run `odi2dbt verify-drift --dbt-dir <dbt project dir>` (with `--airflow-dags-dir` and `--ir-dir` when applicable) to audit hand-edited or stale generated files before re-running `convert`, reviewing PRs, or cutting over a wave.
 Offload and package-step tasks in the generated DAG fail until a person implements them, so dbt never runs on stale data; tell the user which ones exist.
 Each DAG follows the proposal's `trigger` block: `external_scheduler` (default; the enterprise scheduler starts runs, `schedule=None`) with `max_active_runs` from `trigger.max_active_runs`; `airflow_schedule` fails closed (`ODI-DAG-002`) because an ODI export carries no schedule.
 Each DAG loads only a small slice of the dbt manifest, so its parse time does not grow with the estate; ephemeral models are not tasks, and staging views over sources are built once per deployment by the `odi2dbt__shared_staging` DAG (`shared_staging_dag.py`), which the other DAGs wait for in their `shared_staging_gate`.
@@ -175,6 +176,8 @@ The DAG guard goes away only when `convert` reports no `ERROR` for the mapping.
 ### 5. Validate and reconcile
 
 ```bash
+odi2dbt verify-drift --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>] \
+  [--ir-dir .odi2dbt/ir] --format <toon|json|md>
 odi2dbt validate --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>] --ir-dir .odi2dbt/ir \
   [--overrides overrides.yml] --target-dialect <dialect> --offline-stubs [--dbt-compile] [--dbt-executable <path>] \
   [--timeout 900] [--recce] --packages-mode local --state-db .odi2dbt/state.db --format toon
@@ -187,6 +190,8 @@ odi2dbt reconcile --config <reconcile.yml> --dbt-dir <dbt project dir> \
 odi2dbt status [--run-id <id>] [--wave <wave>] --state-db .odi2dbt/state.db --format toon
 ```
 
+`verify-drift` is a read-only audit that classifies every `.sql`, `.yml`, and `.py` file under `--dbt-dir` (and optional `--airflow-dags-dir`) as `clean`, `edited`, `stale`, `stale+edited`, or `no-header` without writing files or touching `.odi2dbt/state.db`.
+Pass `--ir-dir` to compare each file's `SHA256` provenance header against the current ingested IR; `verify-drift` exits 0 only when all tracked generated files are `clean` and exits 1 when any file is `edited` or `stale`.
 `validate` renders every model, runs an offline DuckDB `EXPLAIN`, checks the frozen schema (pass `--overrides` when `model_name_overrides` was used), and runs `dbt parse` (`--dbt-compile` adds `dbt compile`).
 It fails on every `TODO(odi2dbt)` marker (`ODI-VAL-004`), so a mapping that `convert` blocked never passes.
 Its Airflow DAG gate parses every generated DAG and fails on a DAG with the fail-closed guard, or a DAG without it for a mapping that still has `TODO(odi2dbt)` markers (`ODI-VAL-003`, `ODI-VAL-008`); pass `--airflow-dags-dir` when `convert` wrote the DAGs outside `--dbt-dir`.
