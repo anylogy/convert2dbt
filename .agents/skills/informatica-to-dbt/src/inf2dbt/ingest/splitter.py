@@ -17,6 +17,7 @@ from inf2dbt.ingest.xml_loader import (
     XmlLoadError,
     load_powermart_xml,
     normalize_text,
+    strip_xml_attribute_boms,
 )
 from inf2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
 from inf2dbt.models.ir import (
@@ -954,6 +955,9 @@ def split_powermart_xml(loaded: LoadedXml) -> SplitBundle:
         source_sha256=loaded.sha256,
         detected_encoding=loaded.detected_encoding,
         diagnostics=list(loaded.diagnostics),
+    )
+    bundle.diagnostics.extend(
+        strip_xml_attribute_boms(loaded.root, source_artifact=str(loaded.path))
     )
 
     root_tag = (

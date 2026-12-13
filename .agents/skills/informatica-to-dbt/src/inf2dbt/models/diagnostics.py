@@ -55,6 +55,11 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         "PowerCenter XML file rejected: unreadable, oversized, malformed, "
         "or not a PowerCenter export.",
     ),
+    "INF-ING-020": (
+        ErrorKind.INGESTION,
+        ErrorSeverity.WARNING,
+        "Embedded UTF-8 BOM or cp1252 BOM mojibake stripped from XML attribute values.",
+    ),
     "INF-ANA-001": (
         ErrorKind.ANALYSIS,
         ErrorSeverity.WARNING,

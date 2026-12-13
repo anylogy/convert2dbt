@@ -133,7 +133,7 @@ class Relation:
         return self.identifier
 
     def _q(self, part: str) -> str:
-        return f'"{part}"' if self.quote else part
+        return '"' + part.replace('"', '""') + '"' if self.quote else part
 
     def render(self) -> str:
         parts = [p for p in (self.schema, self.identifier) if p]
@@ -328,9 +328,18 @@ class DbtJinjaRenderer:
                     return fn
             return _PackageStub(macro_namespace or "dbt").__getattr__(macro_name)
 
+        def _quote_ident(ident: str) -> str:
+            raw = str(ident)
+            d = renderer.target_type.strip().lower()
+            if d in ("spark", "sparksql", "databricks", "bigquery"):
+                return "`" + raw.replace("`", "``") + "`"
+            if d in ("tsql", "sqlserver"):
+                return "[" + raw.replace("]", "]]") + "]"
+            return '"' + raw.replace('"', '""') + '"'
+
         adapter = SimpleNamespace(
             dispatch=dispatch,
-            quote=lambda s: f'"{s}"',
+            quote=_quote_ident,
             get_relation=lambda *a, **k: None,
             get_columns_in_relation=lambda *a, **k: [],
             execute=lambda *a, **k: (None, None),

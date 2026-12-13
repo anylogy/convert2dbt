@@ -38,7 +38,6 @@ _MISSING_RELATION_PATTERNS = (
     "Catalog Error: Table with name",
 )
 
-_SAFE_SQL_IDENT_RE = re.compile(r"[^A-Za-z0-9_]+")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _VERSION_RE = re.compile(
     r"(?:installed:\s*|\bdbt(?:-core|-fusion)?\s+(?:version\s+)?)v?(\d+)\.(\d+)\.(\d+)",
@@ -167,7 +166,7 @@ def _duckdb_safe_type(raw_type: str | None) -> str:
 
 
 def _q(ident: str) -> str:
-    return '"' + _SAFE_SQL_IDENT_RE.sub("_", ident) + '"'
+    return '"' + ident.replace("\x00", "").replace('"', '""') + '"'
 
 
 @dataclass

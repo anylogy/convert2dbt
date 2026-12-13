@@ -20,6 +20,8 @@ _XML_ENCODING_ATTR_RE = re.compile(
 )
 _XML_PROLOG_RE = re.compile(r"^\s*<\?xml[^>]*\?>", re.IGNORECASE)
 _FALLBACK_ENCODINGS: tuple[str, ...] = ("cp1252", "latin-1")
+_UTF8_BOM = "\ufeff"
+_CP1252_BOM_MOJIBAKE = "\u00ef\u00bb\u00bf"
 
 
 class XmlLoadError(Exception):
@@ -36,11 +38,58 @@ class LoadedXml:
     diagnostics: list[ConversionDiagnostic] = field(default_factory=list)
 
 
+def strip_embedded_bom(value: str) -> str:
+    """Remove embedded UTF-8 BOM (U+FEFF) and cp1252 BOM mojibake sequences."""
+    if _UTF8_BOM not in value and _CP1252_BOM_MOJIBAKE not in value:
+        return value
+    return value.replace(_UTF8_BOM, "").replace(_CP1252_BOM_MOJIBAKE, "")
+
+
 def normalize_text(value: str | None) -> str:
-    """Normalize XML attribute/expression line endings to Unix LF while preserving operators."""
+    """Normalize XML attribute/expression line endings to Unix LF and strip embedded BOMs."""
     if not value:
         return ""
-    return value.replace("\r\n", "\n").replace("\r", "\n")
+    return strip_embedded_bom(value).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def strip_xml_attribute_boms(
+    root: etree._Element,
+    *,
+    source_artifact: str,
+) -> list[ConversionDiagnostic]:
+    """Strip embedded BOM sequences from all XML attributes in place.
+
+    Returns a single INF-ING-020 WARNING diagnostic if any attribute value was modified.
+    Idempotent: calling again on an already-sanitized tree returns an empty list.
+    """
+    stripped_count = 0
+    samples: list[str] = []
+    for elem in root.iter():
+        if not isinstance(elem.tag, str):
+            continue
+        attrib = elem.attrib
+        if not attrib:
+            continue
+        for key, raw_val in list(attrib.items()):
+            if _UTF8_BOM in raw_val or _CP1252_BOM_MOJIBAKE in raw_val:
+                attrib[key] = strip_embedded_bom(raw_val)
+                stripped_count += 1
+                if len(samples) < 5:
+                    samples.append(f"{elem.tag}.{key}")
+    if not stripped_count:
+        return []
+    sample_list = ", ".join(samples)
+    extra = f" (+{stripped_count - len(samples)} more)" if stripped_count > len(samples) else ""
+    return [
+        ConversionDiagnostic.from_code(
+            "INF-ING-020",
+            source_artifact=source_artifact,
+            message=(
+                f"Stripped embedded UTF-8/cp1252 BOM from {stripped_count} XML attribute "
+                f"value(s) ({sample_list}{extra})."
+            ),
+        )
+    ]
 
 
 def _build_safe_parser(*, huge_tree: bool = False) -> etree.XMLParser:
@@ -124,13 +173,14 @@ def load_powermart_xml(
     try:
         root = etree.fromstring(raw_bytes, parser=parser)
         doc_encoding = root.getroottree().docinfo.encoding or prolog_encoding or "UTF-8"
+        bom_diags = strip_xml_attribute_boms(root, source_artifact=str(path))
         return LoadedXml(
             path=path,
             sha256=sha256,
             detected_encoding=doc_encoding,
             fallback_used=False,
             root=root,
-            diagnostics=[],
+            diagnostics=bom_diags,
         )
     except etree.XMLSyntaxError as primary_err:
         if "XML_PARSE_HUGE" in str(primary_err):
@@ -141,6 +191,10 @@ def load_powermart_xml(
         for fallback_enc in _FALLBACK_ENCODINGS:
             try:
                 decoded = raw_bytes.decode(fallback_enc)
+                if decoded.startswith(_CP1252_BOM_MOJIBAKE):
+                    decoded = decoded[len(_CP1252_BOM_MOJIBAKE) :]
+                elif decoded.startswith(_UTF8_BOM):
+                    decoded = decoded[len(_UTF8_BOM) :]
                 if _XML_PROLOG_RE.match(decoded):
                     rewritten = _XML_PROLOG_RE.sub(
                         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -161,13 +215,14 @@ def load_powermart_xml(
                         f"declared={prolog_encoding or 'unspecified'}, recovered={fallback_enc}"
                     ),
                 )
+                bom_diags = strip_xml_attribute_boms(root, source_artifact=str(path))
                 return LoadedXml(
                     path=path,
                     sha256=sha256,
                     detected_encoding=fallback_enc,
                     fallback_used=True,
                     root=root,
-                    diagnostics=[diag],
+                    diagnostics=[diag, *bom_diags],
                 )
             except (UnicodeDecodeError, etree.XMLSyntaxError) as fallback_err:
                 last_err = fallback_err

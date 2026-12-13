@@ -29,6 +29,8 @@ from inf2dbt.ingest.xml_loader import (
     discover_xml_files,
     load_powermart_xml,
     normalize_text,
+    strip_embedded_bom,
+    strip_xml_attribute_boms,
 )
 
 __all__ = [
@@ -56,6 +58,8 @@ __all__ = [
     "resolve_mapping_params",
     "split_powermart_xml",
     "split_xml_files",
+    "strip_embedded_bom",
+    "strip_xml_attribute_boms",
     "workflow_ir_stem",
     "write_ir_directory",
 ]

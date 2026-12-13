@@ -11,7 +11,10 @@ sources:
 {% if tbl.columns %}
         columns:
 {% for col in tbl.columns %}
-          - name: {{ col.name | dbt_yaml_name }}
+          - name: {{ (col.name | dbt_yaml_str) if col.get("quote") else (col.name | dbt_yaml_name) }}
+{% if col.get("quote") %}
+            quote: true
+{% endif %}
             data_type: {{ col.data_type | dbt_yaml_name }}
 {% endfor %}
 {% endif %}

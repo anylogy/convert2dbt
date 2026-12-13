@@ -116,7 +116,194 @@ _AGG_FUNC_RE = re.compile(
 )
 _IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 _PLAIN_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_RESERVED_CTE_NAMES = {"select", "from", "where", "group", "order", "union", "table", "values"}
+_UNQUOTED_SQL_IDENT_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+_RESERVED_CTE_NAMES: frozenset[str] = frozenset(
+    {
+        "all",
+        "alter",
+        "analyse",
+        "analyze",
+        "and",
+        "anti",
+        "any",
+        "array",
+        "as",
+        "asc",
+        "asof",
+        "asymmetric",
+        "authorization",
+        "between",
+        "bigint",
+        "binary",
+        "blob",
+        "boolean",
+        "both",
+        "by",
+        "case",
+        "cast",
+        "char",
+        "character",
+        "check",
+        "clob",
+        "collate",
+        "collation",
+        "column",
+        "commit",
+        "concurrently",
+        "connect",
+        "constraint",
+        "create",
+        "cross",
+        "cube",
+        "current",
+        "current_catalog",
+        "current_date",
+        "current_role",
+        "current_schema",
+        "current_time",
+        "current_timestamp",
+        "current_user",
+        "cursor",
+        "date",
+        "decimal",
+        "declare",
+        "default",
+        "deferrable",
+        "delete",
+        "desc",
+        "describe",
+        "distinct",
+        "do",
+        "double",
+        "drop",
+        "else",
+        "end",
+        "except",
+        "execute",
+        "exists",
+        "explain",
+        "false",
+        "fetch",
+        "filter",
+        "float",
+        "for",
+        "foreign",
+        "freeze",
+        "from",
+        "full",
+        "grant",
+        "group",
+        "grouping",
+        "having",
+        "ilike",
+        "in",
+        "index",
+        "initially",
+        "inner",
+        "insert",
+        "int",
+        "integer",
+        "intersect",
+        "interval",
+        "into",
+        "is",
+        "isnull",
+        "join",
+        "lateral",
+        "leading",
+        "left",
+        "level",
+        "like",
+        "limit",
+        "localtime",
+        "localtimestamp",
+        "lock",
+        "long",
+        "merge",
+        "minus",
+        "natural",
+        "nchar",
+        "nclob",
+        "not",
+        "notnull",
+        "null",
+        "number",
+        "numeric",
+        "nvarchar",
+        "of",
+        "offset",
+        "on",
+        "only",
+        "or",
+        "order",
+        "outer",
+        "over",
+        "overlaps",
+        "partition",
+        "pivot",
+        "placing",
+        "primary",
+        "prior",
+        "procedure",
+        "public",
+        "qualify",
+        "range",
+        "raw",
+        "real",
+        "recursive",
+        "references",
+        "rename",
+        "returning",
+        "revoke",
+        "right",
+        "rollback",
+        "rollup",
+        "row",
+        "rowid",
+        "rownum",
+        "rows",
+        "select",
+        "semi",
+        "session_user",
+        "set",
+        "share",
+        "show",
+        "similar",
+        "smallint",
+        "some",
+        "start",
+        "summarize",
+        "symmetric",
+        "sysdate",
+        "system_user",
+        "table",
+        "tablesample",
+        "then",
+        "time",
+        "timestamp",
+        "to",
+        "trailing",
+        "trigger",
+        "true",
+        "truncate",
+        "union",
+        "unique",
+        "unpivot",
+        "update",
+        "user",
+        "using",
+        "values",
+        "varchar",
+        "varchar2",
+        "variadic",
+        "verbose",
+        "view",
+        "when",
+        "where",
+        "window",
+        "with",
+    }
+)
 
 _STRING_VARS: ContextVar[frozenset[str]] = ContextVar("_STRING_VARS", default=frozenset())
 _STRING_DATATYPES = frozenset({"string", "nstring", "char", "nchar", "varchar", "nvarchar", "text"})
@@ -928,6 +1115,7 @@ def _native_sql_condition(
     target_dialect: str,
     strip_qualifiers: Collection[str] = (),
     col_types: Mapping[tuple[str | None, str], ValueInfo] | None = None,
+    col_renames: Mapping[tuple[str | None, str], str] | None = None,
     pm_builtins: Mapping[str, str] | None = None,
 ) -> tuple[str | None, str | None]:
     """Transpile a native-SQL condition (User Defined Join, Source Filter).
@@ -980,6 +1168,16 @@ def _native_sql_condition(
         for col in where_expr.find_all(exp.Column):
             if col.table and col.table.lower() in strip_set:
                 col.set("table", None)
+
+    if col_renames:
+        for col in where_expr.find_all(exp.Column):
+            tbl = col.table.lower() if col.table else None
+            cname = col.name.lower()
+            mapped = col_renames.get((tbl, cname))
+            if mapped is None and tbl is None:
+                mapped = col_renames.get((None, cname))
+            if mapped is not None:
+                col.set("this", exp.Identifier(this=mapped, quoted=False))
 
     # Guard Oracle empty-string comparisons when targeting non-Oracle SQL engines: in Oracle,
     # '' is NULL so col = '' and col <> '' evaluate to UNKNOWN for every row.
@@ -1159,6 +1357,57 @@ def _sql_ident(name: str) -> str:
     if cleaned in _RESERVED_CTE_NAMES:
         cleaned = f"cte_{cleaned}"
     return cleaned
+
+
+def _needs_physical_quoting(name: str) -> bool:
+    """True when `name` cannot be queried unquoted as `_sql_ident(name)` against a source."""
+    if not name:
+        return False
+    if not _UNQUOTED_SQL_IDENT_RE.fullmatch(name):
+        return True
+    if name.endswith("_"):
+        return True
+    return name.lower() in _RESERVED_CTE_NAMES
+
+
+def _quote_physical_ident(name: str, dialect: str) -> str:
+    """Quote a physical SQL identifier safely for `dialect` and dbt Jinja."""
+    d = normalize_dialect(dialect)
+    if d == "spark":
+        return f"`{escaping.jinja_text(name.replace('`', '``'))}`"
+    if d == "tsql":
+        return f"[{escaping.jinja_text(name.replace(']', ']]'))}]"
+    return f'"{escaping.jinja_text(name.replace(chr(34), chr(34) * 2))}"'
+
+
+def _source_col_ref(name: str, dialect: str) -> str:
+    """SQL column expression referencing a physical source table column."""
+    if _needs_physical_quoting(name):
+        return _quote_physical_ident(name, dialect)
+    return _sql_ident(name)
+
+
+def _source_col_projection(name: str, dialect: str) -> str:
+    """SELECT projection against a raw physical source table, aliasing quoted names safely."""
+    alias = _sql_ident(name)
+    if _needs_physical_quoting(name):
+        return f"{_quote_physical_ident(name, dialect)} as {alias}"
+    return alias
+
+
+def _source_yaml_column(
+    port: PortIR,
+    dialect: str,
+    datatype_overrides: dict[str, str] | None,
+) -> dict[str, Any]:
+    needs_quote = _needs_physical_quoting(port.name)
+    entry: dict[str, Any] = {
+        "name": port.name if needs_quote else _sql_ident(port.name),
+        "data_type": _contract_type(port, dialect, datatype_overrides),
+    }
+    if needs_quote:
+        entry["quote"] = True
+    return entry
 
 
 def _replace_identifiers_outside_strings(
@@ -2295,6 +2544,7 @@ def _lookup_source_filter_where(
     lkp_filter: str,
     *,
     has_sql_override: bool,
+    is_raw_source: bool = True,
     qualifiers: set[str],
     lkp_ports: list[PortIR],
     typeflow: MappingTypeFlow,
@@ -2322,16 +2572,21 @@ def _lookup_source_filter_where(
             "a per-row filter on the lookup source is not lowered."
         )
         return todo
-    col_types: dict[tuple[str | None, str], ValueInfo] = {
-        (None, _sql_ident(p.name).lower()): ValueInfo(classify_datatype(p.datatype))
-        for p in lkp_ports
-    }
+    col_types: dict[tuple[str | None, str], ValueInfo] = {}
+    col_renames: dict[tuple[str | None, str], str] = {}
+    for p in lkp_ports:
+        p_info = ValueInfo(classify_datatype(p.datatype))
+        col_types[(None, _sql_ident(p.name).lower())] = p_info
+        col_types.setdefault((None, p.name.lower()), p_info)
+        if not is_raw_source and _needs_physical_quoting(p.name):
+            col_renames[(None, p.name.lower())] = _sql_ident(p.name)
     cond_sql, problem = _native_sql_condition(
         lkp_filter,
         source_dialect=source_dialect,
         target_dialect=target_dialect,
         strip_qualifiers={q for q in qualifiers if q},
         col_types=col_types,
+        col_renames=col_renames or None,
     )
     if cond_sql is None:
         block(
@@ -2450,6 +2705,7 @@ def _lower_lookup_node(
     ctes: list[CteBlock] = []
     override_cols: set[str] | None = None
     used_lkp_cols: set[str] = {_sql_ident(c).lower() for c in lkp_cols}
+    is_raw_lkp_source = True
     if lkp_override:
         if policy_lower in ("use first value", "use last value") and re.search(
             r"\border\s+by\b", lkp_override, re.I
@@ -2477,12 +2733,18 @@ def _lower_lookup_node(
             relation = source_jinja(slugify(lkp_schema), slugify(lkp_table))
         elif built_model:
             relation = ref_jinja(built_model)
+            is_raw_lkp_source = False
         elif known_src is not None:
             relation = source_jinja(known_src[0], slugify(known_src[1]))
         else:
             relation = source_jinja(slugify(folder_name), slugify(lkp_table))
         if lkp_cols:
-            select_list = ", ".join(_sql_ident(c) for c in lkp_cols)
+            if is_raw_lkp_source:
+                select_list = ", ".join(
+                    _source_col_projection(c, target_dialect) for c in lkp_cols
+                )
+            else:
+                select_list = ", ".join(_sql_ident(c) for c in lkp_cols)
             lkp_base_sql = f"select {select_list}, 1 as {hit_col}\nfrom {relation}"
         else:
             lkp_base_sql = f"select lkp_src.*, 1 as {hit_col}\nfrom {relation} lkp_src"
@@ -2491,6 +2753,7 @@ def _lower_lookup_node(
             node,
             lkp_filter,
             has_sql_override=bool(lkp_override),
+            is_raw_source=is_raw_lkp_source,
             qualifiers={lkp_table, table_key, node.transformation_name, node.instance_name},
             lkp_ports=lkp_ports,
             typeflow=typeflow,
@@ -4130,8 +4393,12 @@ def _multi_source_qualifier_sql(
     """
     inst = node.instance_name
     aliases: dict[str, str] = {}
+    is_raw_src: dict[str, bool] = {}
     from_items: list[str] = []
     col_types: dict[tuple[str | None, str], ValueInfo] = {}
+    col_renames: dict[tuple[str | None, str], str] = {}
+    unqualified_rename_counts: Counter[str] = Counter()
+    unqualified_renames: dict[str, str] = {}
     join_and_filter = (
         f"{node.attributes.get('User Defined Join', '')} {node.attributes.get('Source Filter', '')}"
     )
@@ -4150,11 +4417,22 @@ def _multi_source_qualifier_sql(
         else:
             alias = _sql_ident(src_node.transformation_name)
         aliases[src_inst] = alias
-        from_items.append(f"{src_ref(src_node)} {alias}")
+        ref_expr = src_ref(src_node)
+        raw_source = "{{ source(" in ref_expr
+        is_raw_src[src_inst] = raw_source
+        from_items.append(f"{ref_expr} {alias}")
         for sp in src_node.ports:
-            col_types[(alias.lower(), _sql_ident(sp.name).lower())] = typeflow.get_port(
-                src_inst, sp.name, sp.datatype
-            )
+            sp_info = typeflow.get_port(src_inst, sp.name, sp.datatype)
+            col_types[(alias.lower(), _sql_ident(sp.name).lower())] = sp_info
+            col_types.setdefault((alias.lower(), sp.name.lower()), sp_info)
+            if not raw_source and _needs_physical_quoting(sp.name):
+                staged = _sql_ident(sp.name)
+                col_renames[(alias.lower(), sp.name.lower())] = staged
+                unqualified_rename_counts[sp.name.lower()] += 1
+                unqualified_renames[sp.name.lower()] = staged
+    for cname, cnt in unqualified_rename_counts.items():
+        if cnt == 1:
+            col_renames[(None, cname)] = unqualified_renames[cname]
 
     cols: list[str] = []
     for p in node.ports:
@@ -4172,7 +4450,12 @@ def _multi_source_qualifier_sql(
             typeflow.set_port(inst, p.name, ValueInfo(classify_datatype(p.datatype)))
             continue
         up_info = typeflow.incoming_info(src_pair, p.datatype)
-        src_col = f"{aliases[src_pair[0]]}.{_sql_ident(src_pair[1])}"
+        src_col_expr = (
+            _source_col_ref(src_pair[1], target_dialect)
+            if is_raw_src.get(src_pair[0], False)
+            else _sql_ident(src_pair[1])
+        )
+        src_col = f"{aliases[src_pair[0]]}.{src_col_expr}"
         checked_col, out_info = typeflow.check_port_handoff(
             p,
             up_info,
@@ -4194,6 +4477,7 @@ def _multi_source_qualifier_sql(
             source_dialect=source_dialect,
             target_dialect=target_dialect,
             col_types=col_types,
+            col_renames=col_renames or None,
         )
         if cond is None:
             diagnostics.append(
@@ -4858,16 +5142,27 @@ def _lower_node_chain(
                     src_s = slugify(mapping.folder_name)
                     from_expr = source_jinja(src_s, _sql_ident(inst_name))
 
+                is_raw_sq_source = "{{ source(" in from_expr
                 sq_col_types: dict[tuple[str | None, str], ValueInfo] = {}
+                sq_col_renames: dict[tuple[str | None, str], str] = {}
                 if src_node is not None:
                     for sp in src_node.ports:
-                        sq_col_types[(None, _sql_ident(sp.name).lower())] = typeflow.get_port(
+                        sp_info = typeflow.get_port(
                             src_node.instance_name, sp.name, sp.datatype
                         )
+                        sq_col_types[(None, _sql_ident(sp.name).lower())] = sp_info
+                        sq_col_types.setdefault((None, sp.name.lower()), sp_info)
+                        if not is_raw_sq_source and _needs_physical_quoting(sp.name):
+                            sq_col_renames[(None, sp.name.lower())] = _sql_ident(sp.name)
                 cols: list[str] = []
                 for p in node.ports:
                     src_pair = conns_in.get(p.name)
-                    src_col = _sql_ident(src_pair[1]) if src_pair else _sql_ident(p.name)
+                    raw_src_name = src_pair[1] if src_pair else p.name
+                    src_col = (
+                        _source_col_ref(raw_src_name, target_dialect)
+                        if is_raw_sq_source
+                        else _sql_ident(raw_src_name)
+                    )
                     up_info = typeflow.incoming_info(src_pair, p.datatype)
                     checked_col, out_info = typeflow.check_port_handoff(
                         p,
@@ -4877,7 +5172,7 @@ def _lower_node_chain(
                         diagnostics=diagnostics,
                     )
                     typeflow.set_port(inst_name, p.name, out_info)
-                    sq_col_types.setdefault((None, src_col.lower()), up_info)
+                    sq_col_types.setdefault((None, _sql_ident(raw_src_name).lower()), up_info)
                     sq_col_types.setdefault((None, _sql_ident(p.name).lower()), out_info)
                     alias = _sql_ident(p.name)
                     cols.append(f"{checked_col} as {alias}" if checked_col != alias else alias)
@@ -4905,6 +5200,7 @@ def _lower_node_chain(
                         target_dialect=target_dialect,
                         strip_qualifiers=qualifiers,
                         col_types=sq_col_types,
+                        col_renames=sq_col_renames or None,
                     )
                     if cond_sql is None:
                         diagnostics.append(
@@ -5209,8 +5505,15 @@ def _lower_node_chain(
                     if direct_srcs:
                         src_n = direct_srcs[0]
                         src_cte = _unique_cte(src_n.instance_name)
+                        src_from_expr = _src_ref(src_n)
+                        is_raw_direct = "{{ source(" in src_from_expr
                         src_cols = (
-                            [_sql_ident(p.name) for p in src_n.ports]
+                            [
+                                _source_col_projection(p.name, target_dialect)
+                                if is_raw_direct
+                                else _sql_ident(p.name)
+                                for p in src_n.ports
+                            ]
                             if src_n.ports
                             else ["*"]
                         )
@@ -5220,7 +5523,7 @@ def _lower_node_chain(
                                 sql=(
                                     "select\n    "
                                     + ",\n    ".join(src_cols)
-                                    + f"\nfrom {_src_ref(src_n)}"
+                                    + f"\nfrom {src_from_expr}"
                                 ),
                             )
                         )
@@ -6894,29 +7197,59 @@ class DeterministicConversionEngine:
                     if src_node is not None:
                         from_mapplet_src = True
                         break
-            cols = (
-                [_sql_ident(p.name) for p in src_node.ports]
-                if src_node and src_node.ports
-                else ["*"]
-            )
+            stg_todos: list[str] = []
+            if src_node and src_node.ports:
+                source_cols: list[str] = []
+                cols: list[str] = []
+                seen_aliases: dict[str, str] = {}
+                for p in src_node.ports:
+                    base_alias = _sql_ident(p.name)
+                    alias = base_alias
+                    prev = seen_aliases.get(alias)
+                    if prev is not None and prev != p.name:
+                        collision_reason = (
+                            f"Source '{src_node.transformation_name}' columns {prev!r} and "
+                            f"{p.name!r} collide on normalized SQL identifier '{alias}'; "
+                            "disambiguate the staged column alias."
+                        )
+                        stg_todos.append(collision_reason)
+                        diagnostics.append(
+                            _blocker(mapping_ir, src_node.instance_name, collision_reason)
+                        )
+                        suffix = 2
+                        while f"{base_alias}_{suffix}" in seen_aliases:
+                            suffix += 1
+                        alias = f"{base_alias}_{suffix}"
+                    seen_aliases[alias] = p.name
+                    if _needs_physical_quoting(p.name):
+                        source_cols.append(f"{_quote_physical_ident(p.name, dialect)} as {alias}")
+                    elif alias != base_alias:
+                        source_cols.append(f"{base_alias} as {alias}")
+                    else:
+                        source_cols.append(alias)
+                    cols.append(alias)
+            else:
+                source_cols = ["*"]
+                cols = ["*"]
             body = render_template(
                 "staging_model.sql.j2",
                 materialization=pm.materialization,
                 tags=pm.tags,
                 columns=cols,
+                source_columns=source_cols,
                 source_system=pm.source_system or slugify(mapping_ir.folder_name),
                 source_table=slugify(pm.source_table or pm.model_name),
             )
             if src_node is not None and not from_mapplet_src:
                 src_ov = resolve_source_override(mapping_ir, src_node)
                 if src_ov.blockers:
-                    stg_todos: list[str] = []
                     for b_inst, b_reason in src_ov.blockers:
                         stg_todos.append(b_reason)
                         if src_node.instance_name not in reported_source_blockers:
                             diagnostics.append(_blocker(mapping_ir, b_inst, b_reason))
                     reported_source_blockers.add(src_node.instance_name)
-                    body = _inject_staging_todos(body, stg_todos)
+            if stg_todos:
+                body = _inject_staging_todos(body, stg_todos)
             content = attach_provenance_header(
                 pm.relative_path,
                 body,
@@ -7731,12 +8064,9 @@ def emit_project_scaffolding(
                 schema_by_sys.setdefault(src_sys, mapped_schema)
             cols = (
                 [
-                    {
-                        "name": _sql_ident(p.name),
-                        "data_type": _contract_type(
-                            p, dialect, project_config.overrides.datatype_overrides
-                        ),
-                    }
+                    _source_yaml_column(
+                        p, dialect, project_config.overrides.datatype_overrides
+                    )
                     for p in src_node.ports
                 ]
                 if src_node
@@ -7780,7 +8110,7 @@ def emit_project_scaffolding(
             bucket = lkp_ports_by_table.setdefault(lkp_tbl, {})
             for p in n.ports:
                 if _is_lookup_table_port(p):
-                    bucket.setdefault(_sql_ident(p.name), p)
+                    bucket.setdefault(p.name.lower(), p)
     for src_sys, tbl_slug in sorted(set(referenced_sources)):
         if tbl_slug in sources_by_sys.get(src_sys, {}):
             continue
@@ -7796,12 +8126,9 @@ def emit_project_scaffolding(
             "identifier": phys,
             "description": f"PowerCenter table {phys} read by a lookup or SQL override.",
             "columns": [
-                {
-                    "name": _sql_ident(p.name),
-                    "data_type": _contract_type(
-                        p, dialect, project_config.overrides.datatype_overrides
-                    ),
-                }
+                _source_yaml_column(
+                    p, dialect, project_config.overrides.datatype_overrides
+                )
                 for p in ports
             ],
         }
