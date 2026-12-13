@@ -1,0 +1,12 @@
+{
+  "fixture": "odi_pkg_single_mapping.xml",
+  "package": "New Package",
+  "mapping": "Copy (2) of New_Mapping",
+  "target_table": "ogg_deployment_profile",
+  "source_inputs": ["testmodel.ogg_deployment_history"],
+  "sort_by": ["I_DEPLOYMENT_PROFILE"],
+  "row_count": 3,
+  "columns": [
+    {"name": "I_DEPLOYMENT_PROFILE", "duckdb_type": "DECIMAL(19,0)"}
+  ]
+}

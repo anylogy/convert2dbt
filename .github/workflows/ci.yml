@@ -1,0 +1,435 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  changes:
+    name: changed skills
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      skills: ${{ steps.decide.outputs.skills }}
+      dag: ${{ steps.decide.outputs.dag }}
+      oracle: ${{ steps.decide.outputs.oracle }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Decide which skills the change touches
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed=""
+          if [[ "$EVENT" == "pull_request" ]]; then
+            changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")" || changed="ALL"
+          else
+            changed="ALL"
+          fi
+          if [[ "$changed" == "ALL" ]]; then
+            python3 .github/scripts/ci_changes.py --all >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$changed" | python3 .github/scripts/ci_changes.py >> "$GITHUB_OUTPUT"
+          fi
+
+  shared-files:
+    name: shared files and repo hygiene
+    needs: changes
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Shared files are identical in both skills
+        run: python3 .github/scripts/check_shared_files.py
+
+      - name: Release archive excludes tests and evals (.gitattributes)
+        run: |
+          set -euo pipefail
+          archive_list="$(mktemp)"
+          trap 'rm -f "$archive_list"' EXIT
+          git archive HEAD | tar -t > "$archive_list"
+          test -s "$archive_list"
+          if grep -E '(^tests/|/tests/|/evals/)' "$archive_list"; then
+            echo "error: release archive leaked test/eval paths above" >&2
+            exit 1
+          fi
+
+      - name: CI helpers and shell scripts pass syntax checks
+        run: |
+          set -euo pipefail
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/pycache" python3 -m py_compile \
+            .github/scripts/bump_version.py \
+            .github/scripts/check_shared_files.py \
+            .github/scripts/check_wheel_matches_source.py \
+            .github/scripts/ci_changes.py
+          bash -n .agents/skills/*/scripts/*.sh
+
+      - name: Changed-skill rules and version consistency pass
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_changes.py --self-test
+          python3 .github/scripts/bump_version.py --self-test
+          python3 .github/scripts/bump_version.py --check
+
+  skill:
+    name: ${{ matrix.skill }}
+    needs: changes
+    if: needs.changes.outputs.skills != '[]'
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+      DBT_VERSION_CHECK: "false"
+      DBT_DISABLE_VERSION_CHECK: "true"
+    strategy:
+      fail-fast: false
+      matrix:
+        skill: ${{ fromJSON(needs.changes.outputs.skills) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: .agents/skills/${{ matrix.skill }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.2"
+          # Self-hosted runners keep the uv cache on disk (~/.cache/uv); uploading it to the
+          # GitHub cache would pack the runner user's whole uv cache and can stall the job.
+          enable-cache: ${{ vars.CI_RUNS_ON == '' }}
+          cache-dependency-glob: |
+            .agents/skills/${{ matrix.skill }}/uv.lock
+            .agents/skills/${{ matrix.skill }}/pyproject.toml
+            .agents/skills/${{ matrix.skill }}/requirements-runtime.lock.txt
+            .agents/skills/${{ matrix.skill }}/vendor/wheels/PYTHON_VERSION
+
+      - name: Use the wheelhouse Python version
+        run: echo "UV_PYTHON=$(tr -d '[:space:]' < vendor/wheels/PYTHON_VERSION)" >> "$GITHUB_ENV"
+
+      - name: Vendored checksums and no unlisted vendor files
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r -d '' sums; do
+            count=$((count + 1))
+            dir="$(dirname "$sums")"
+            echo "::group::$sums"
+            (cd "$dir" && sha256sum --strict -c SHA256SUMS)
+            echo "::endgroup::"
+            if [[ "$dir" == "vendor/dbt_packages" ]]; then
+              unlisted="$(cd "$dir" && find . -type f ! -name SHA256SUMS \
+                | sed 's|^\./||' | LC_ALL=C sort \
+                | comm -23 - <(awk '{sub(/^\*/, "", $2); print $2}' SHA256SUMS | LC_ALL=C sort))"
+            else
+              unlisted="$(cd "$dir" && find . -maxdepth 1 -type f ! -name SHA256SUMS \
+                | sed 's|^\./||' | LC_ALL=C sort \
+                | comm -23 - <(awk '{sub(/^\*/, "", $2); print $2}' SHA256SUMS | LC_ALL=C sort))"
+            fi
+            if [[ -n "$unlisted" ]]; then
+              echo "error: unlisted files in $dir:" >&2
+              echo "$unlisted" >&2
+              exit 1
+            fi
+          done < <(find vendor -name SHA256SUMS -print0 | sort -z)
+          test "$count" -gt 0
+          while IFS= read -r -d '' whl; do
+            [[ -f "$(dirname "$whl")/SHA256SUMS" ]] || {
+              echo "error: $whl has no sibling SHA256SUMS" >&2
+              exit 1
+            }
+          done < <(find vendor -name '*.whl' -print0 | sort -z)
+
+      - name: Install the locked dev environment
+        run: uv sync --locked
+
+      - name: Wheelhouse lockfiles match uv.lock
+        run: |
+          set -euo pipefail
+          diff -u \
+            <(grep -v '^#' vendor/wheels/requirements.lock.txt) \
+            <(uv export --offline --frozen --no-dev --no-emit-project --no-header | grep -v '^#')
+          if [[ -f vendor/wheels/dev/requirements-dev.lock.txt ]]; then
+            diff -u \
+              <(grep -v '^#' vendor/wheels/dev/requirements-dev.lock.txt) \
+              <(uv export --offline --frozen --only-group dev --no-emit-project --no-header | grep -v '^#')
+          fi
+
+      - name: Vendored wheel matches the source
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/check_wheel_matches_source.py" .
+
+      - name: SKILL.md (quick_validate)
+        run: uv run --offline --no-sync python "$GITHUB_WORKSPACE/.github/scripts/third_party/skill-creator/quick_validate.py" .
+
+      - name: ruff
+        run: uv run --offline --no-sync ruff check src tests scripts
+
+      - name: Diagnostic codes reference is up to date
+        run: uv run --offline --no-sync python scripts/gen_diagnostic_codes.py --check
+
+      - name: SBOM and license manifest are up to date
+        run: python3 scripts/gen_sbom.py --check
+
+      - name: Restore the runtime wheelhouse
+        id: runtime-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .agents/skills/${{ matrix.skill }}/vendor/wheels/runtime
+          key: runtime-wheelhouse-v1-${{ runner.os }}-${{ matrix.skill }}-${{ hashFiles(format('.agents/skills/{0}/requirements-runtime.lock.txt', matrix.skill), format('.agents/skills/{0}/vendor/wheels/PYTHON_VERSION', matrix.skill), format('.agents/skills/{0}/scripts/build_offline_wheelhouse.sh', matrix.skill)) }}
+
+      - name: Download the pinned runtime wheelhouse (requirements-runtime.lock.txt)
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: RUNTIME_ONLY=1 scripts/build_offline_wheelhouse.sh
+
+      - name: Install the runtime stack offline into the dev environment
+        run: RUNTIME_ONLY=1 scripts/install_offline.sh "$PWD/vendor/wheels" "$PWD/.venv"
+
+      - name: Air-gap offline install and preflight (from stripped release archive)
+        run: |
+          set -euo pipefail
+          airgap_bundle="$RUNNER_TEMP/airgap-bundle-${{ matrix.skill }}"
+          airgap_venv="$RUNNER_TEMP/airgap-venv-${{ matrix.skill }}"
+          airgap_cache="$RUNNER_TEMP/airgap-uv-cache-${{ matrix.skill }}"
+          rm -rf "$airgap_bundle" "$airgap_venv" "$airgap_cache"
+          trap 'rm -rf "$airgap_bundle" "$airgap_venv" "$airgap_cache"' EXIT
+          mkdir -p "$airgap_bundle"
+          git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x -C "$airgap_bundle"
+          airgap_skill="$airgap_bundle/.agents/skills/${{ matrix.skill }}"
+          if [[ -e "$airgap_bundle/tests" || -e "$airgap_skill/tests" || -e "$airgap_skill/evals" ]]; then
+            echo "error: unpacked release archive still contains tests/ or evals/" >&2
+            exit 1
+          fi
+          cp -a "$PWD/vendor/wheels/runtime" "$airgap_skill/vendor/wheels/runtime"
+          cd "$airgap_skill"
+          UV_CACHE_DIR="$airgap_cache" UV_LINK_MODE=copy INSTALL_DEV=1 INSTALL_RUNTIME=1 \
+            scripts/install_offline.sh "$airgap_skill/vendor/wheels" "$airgap_venv"
+          scripts/check_airgap_ready.sh "$airgap_venv/bin"
+
+      - name: pytest
+        run: uv run --offline --no-sync pytest -o addopts= -q -p no:cacheprovider
+
+  airflow-dagbag:
+    name: ${{ matrix.skill }} (Airflow DagBag)
+    needs: changes
+    if: needs.changes.outputs.dag != '[]'
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        skill: ${{ fromJSON(needs.changes.outputs.dag) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: .agents/skills/${{ matrix.skill }}
+    env:
+      DO_NOT_TRACK: "1"
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+      DBT_VERSION_CHECK: "false"
+      DBT_DISABLE_VERSION_CHECK: "true"
+      REQUIRE_AIRFLOW_DAGBAG: "1"
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__UNIT_TEST_MODE: "True"
+      AIRFLOW__COSMOS__ENABLE_CACHE: "False"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.2"
+          # Self-hosted runners keep the uv cache on disk (~/.cache/uv); uploading it to the
+          # GitHub cache would pack the runner user's whole uv cache and can stall the job.
+          enable-cache: ${{ vars.CI_RUNS_ON == '' }}
+          cache-dependency-glob: |
+            .agents/skills/${{ matrix.skill }}/uv.lock
+            .agents/skills/${{ matrix.skill }}/pyproject.toml
+            .agents/skills/${{ matrix.skill }}/requirements-runtime.lock.txt
+            .agents/skills/${{ matrix.skill }}/vendor/wheels/PYTHON_VERSION
+
+      - name: Use the wheelhouse Python version
+        run: echo "UV_PYTHON=$(tr -d '[:space:]' < vendor/wheels/PYTHON_VERSION)" >> "$GITHUB_ENV"
+
+      - name: Install the locked dev environment
+        run: uv sync --locked
+
+      - name: Restore the runtime wheelhouse
+        id: runtime-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .agents/skills/${{ matrix.skill }}/vendor/wheels/runtime
+          key: runtime-wheelhouse-v1-${{ runner.os }}-${{ matrix.skill }}-${{ hashFiles(format('.agents/skills/{0}/requirements-runtime.lock.txt', matrix.skill), format('.agents/skills/{0}/vendor/wheels/PYTHON_VERSION', matrix.skill), format('.agents/skills/{0}/scripts/build_offline_wheelhouse.sh', matrix.skill)) }}
+
+      - name: Download the pinned runtime wheelhouse (requirements-runtime.lock.txt)
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: RUNTIME_ONLY=1 scripts/build_offline_wheelhouse.sh
+
+      - name: Install the runtime stack offline into the dev environment
+        run: RUNTIME_ONLY=1 scripts/install_offline.sh "$PWD/vendor/wheels" "$PWD/.venv"
+
+      - name: Import generated DAGs with Airflow DagBag
+        run: |
+          AIRFLOW_HOME="${RUNNER_TEMP}/airflow-${{ matrix.skill }}" \
+            uv run --no-sync pytest -o addopts= -v -p no:cacheprovider tests/integration/test_airflow_dagbag_import.py
+
+      - name: DagBag parse time per DAG file of a 500-mapping estate stays within budget (#90)
+        env:
+          DAG_SCALE_MAPPINGS: "500"
+        run: |
+          AIRFLOW_HOME="${RUNNER_TEMP}/airflow-scale-${{ matrix.skill }}" \
+            uv run --no-sync pytest -o addopts= -v -s -p no:cacheprovider tests/integration/test_airflow_dagbag_scale.py
+
+  oracle-parity:
+    name: oracle-parity (${{ matrix.skill }})
+    needs: changes
+    if: needs.changes.outputs.oracle != '[]'
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+      DBT_VERSION_CHECK: "false"
+      DBT_DISABLE_VERSION_CHECK: "true"
+      ORA_PYTHON_DRIVER_TYPE: "thin"
+      ORACLE_IMAGE: ghcr.io/gvenzl/oracle-free:23-slim-faststart
+      ORACLE_USER: "system"
+      ORACLE_PASSWORD: "OracleCiPassword1"
+      ORACLE_DATABASE: "FREEPDB1"
+    strategy:
+      fail-fast: false
+      matrix:
+        skill: ${{ fromJSON(needs.changes.outputs.oracle) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: .agents/skills/${{ matrix.skill }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start Oracle Free with podman
+        run: |
+          name="oracle-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.skill }}"
+          echo "ORACLE_CONTAINER=$name" >> "$GITHUB_ENV"
+          podman rm -f "$name" >/dev/null 2>&1 || true
+          podman run -d --name "$name" -e ORACLE_PASSWORD -p 127.0.0.1::1521 "$ORACLE_IMAGE"
+          port="$(podman port "$name" 1521/tcp | head -n 1 | sed 's/.*://')"
+          echo "ORACLE_DSN=127.0.0.1:${port}/${ORACLE_DATABASE}" >> "$GITHUB_ENV"
+          for _ in $(seq 1 90); do
+            if podman exec "$name" healthcheck.sh >/dev/null 2>&1; then
+              echo "Oracle Free is ready on 127.0.0.1:${port}"
+              exit 0
+            fi
+            sleep 5
+          done
+          podman logs --tail 50 "$name"
+          exit 1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.2"
+          # Self-hosted runners keep the uv cache on disk (~/.cache/uv); uploading it to the
+          # GitHub cache would pack the runner user's whole uv cache and can stall the job.
+          enable-cache: ${{ vars.CI_RUNS_ON == '' }}
+          cache-dependency-glob: |
+            .agents/skills/${{ matrix.skill }}/uv.lock
+            .agents/skills/${{ matrix.skill }}/pyproject.toml
+            .agents/skills/${{ matrix.skill }}/requirements-runtime.lock.txt
+            .agents/skills/${{ matrix.skill }}/vendor/wheels/PYTHON_VERSION
+
+      - name: Use the wheelhouse Python version
+        run: echo "UV_PYTHON=$(tr -d '[:space:]' < vendor/wheels/PYTHON_VERSION)" >> "$GITHUB_ENV"
+
+      - name: Install the locked dev environment
+        run: uv sync --locked
+
+      - name: Restore the runtime wheelhouse
+        id: runtime-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .agents/skills/${{ matrix.skill }}/vendor/wheels/runtime
+          key: runtime-wheelhouse-v1-${{ runner.os }}-${{ matrix.skill }}-${{ hashFiles(format('.agents/skills/{0}/requirements-runtime.lock.txt', matrix.skill), format('.agents/skills/{0}/vendor/wheels/PYTHON_VERSION', matrix.skill), format('.agents/skills/{0}/scripts/build_offline_wheelhouse.sh', matrix.skill)) }}
+
+      - name: Download the pinned runtime wheelhouse (requirements-runtime.lock.txt)
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: RUNTIME_ONLY=1 scripts/build_offline_wheelhouse.sh
+
+      - name: Install the runtime stack offline into the dev environment
+        run: RUNTIME_ONLY=1 scripts/install_offline.sh "$PWD/vendor/wheels" "$PWD/.venv"
+
+      - name: Run the Oracle Free parity suite
+        env:
+          REQUIRE_ORACLE_PARITY: "1"
+        run: |
+          uv run --no-sync pytest -o addopts= -v -p no:cacheprovider -k oracle \
+            tests/integration/test_sample_data_parity.py
+
+      - name: Remove the Oracle Free container
+        if: always()
+        run: |
+          if [ -n "${ORACLE_CONTAINER:-}" ]; then
+            podman rm -f "$ORACLE_CONTAINER" >/dev/null 2>&1 || true
+          fi
+
+  ci-gate:
+    name: ci-gate
+    needs: [changes, shared-files, skill, airflow-dagbag, oracle-parity]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require all selected CI jobs to succeed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SHARED: ${{ needs.shared-files.result }}
+          SKILL: ${{ needs.skill.result }}
+          DAG: ${{ needs.airflow-dagbag.result }}
+          ORACLE: ${{ needs.oracle-parity.result }}
+        run: |
+          set -euo pipefail
+          echo "changes=$CHANGES shared-files=$SHARED skill=$SKILL airflow-dagbag=$DAG oracle-parity=$ORACLE"
+          [[ "$CHANGES" == "success" ]] || exit 1
+          [[ "$SHARED" == "success" ]] || exit 1
+          for r in "$SKILL" "$DAG" "$ORACLE"; do
+            [[ "$r" == "success" || "$r" == "skipped" ]] || exit 1
+          done

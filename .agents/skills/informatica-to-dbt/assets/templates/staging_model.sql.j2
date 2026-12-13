@@ -1,0 +1,20 @@
+{{ "{{" }}
+    config(
+        materialized={{ materialization | jinja_str }},
+        tags={{ tags | tojson }}
+    )
+{{ "}}" }}
+
+with source_data as (
+    select
+{% for col in columns %}
+        {{ col }}{{ "," if not loop.last else "" }}
+{% endfor %}
+    from {{ "{{" }} source({{ source_system | jinja_str }}, {{ source_table | jinja_str }}) {{ "}}" }}
+)
+
+select
+{% for col in columns %}
+    {{ col }}{{ "," if not loop.last else "" }}
+{% endfor %}
+from source_data

@@ -1,0 +1,15 @@
+{% raw %}{% snapshot {% endraw %}{{ snapshot_name }}{% raw %} %}{% endraw %}
+
+{% raw %}{{{% endraw %}
+    config(
+        target_schema='snapshots',
+        unique_key={{ unique_key | tojson }},
+        strategy='check',
+        check_cols='all'
+    )
+{% raw %}}}{% endraw %}
+
+select *
+from {% raw %}{{ ref({% endraw %}{{ upstream_model | jinja_str }}{% raw %}) }}{% endraw %}
+
+{% raw %}{% endsnapshot %}{% endraw %}

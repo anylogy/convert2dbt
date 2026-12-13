@@ -1,0 +1,482 @@
+"""ODI 12c complexity scoring rubric and migration routing classifier."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Literal
+
+from odi2dbt.analyze.graph import build_component_graph
+from odi2dbt.analyze.reusable import (
+    ReusableMappingIndex,
+    input_signatures,
+    is_reusable_component,
+    output_signatures,
+    parse_is_flatten,
+)
+from odi2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
+from odi2dbt.models.ir import ComponentIR, MappingIR
+
+ComplexityTier = Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
+MigrationRoute = Literal["DETERMINISTIC", "HYBRID_LLM", "OFFLOAD_ETL", "SKIP_DORMANT"]
+
+_ODI_REF_RE = re.compile(r"<%=\s*odiRef\.", re.IGNORECASE)
+_ORACLE_PROPRIETARY_RE = re.compile(
+    r"\b(?:CONNECT\s+BY|START\s+WITH|KEEP\s*\(\s*DENSE_RANK|MODEL\s+DIMENSION)\b",
+    re.IGNORECASE,
+)
+_OFFLOAD_KM_KEYWORDS = ("SQOOP", "HIVE-HBASE", "SPARK", "FILE TO ", "TO FILE", "ODBC", "JDBC")
+
+DETERMINISTIC_TRANSFORM_TYPES = frozenset(
+    {
+        "FILTER",
+        "JOIN",
+        "EXPRESSION",
+        "AGGREGATE",
+        "DISTINCT",
+        "SORTER",
+        "SORT",
+        "DATASET",
+        "LOOKUP",
+        "SET",
+        "REUSABLEMAPPING",
+        "REUSABLE_MAPPING",
+    }
+)
+DETERMINISTIC_DATASTORE_TYPES = frozenset({"DATASTORE", "FILE"})
+
+
+@dataclass
+class AssessmentRecord:
+    artifact_id: str
+    mapping_name: str
+    folder_name: str
+    package_name: str | None
+    activity_status: str
+    complexity_tier: ComplexityTier
+    route: MigrationRoute
+    estimated_tokens: int
+    triggers: list[str] = field(default_factory=list)
+    kms: list[str] = field(default_factory=list)
+    diagnostics: list[ConversionDiagnostic] = field(default_factory=list)
+    active_route: MigrationRoute | None = None
+    approval_required: bool = False
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for d in self.diagnostics if d.severity == ErrorSeverity.ERROR)
+
+    def to_row(self) -> dict[str, object]:
+        return {
+            "mapping": self.mapping_name,
+            "package": self.package_name or "-",
+            "folder": self.folder_name,
+            "activity": self.activity_status,
+            "tier": self.complexity_tier,
+            "route": self.route,
+            "tokens": self.estimated_tokens,
+            "kms": "|".join(self.kms) if self.kms else "-",
+            "triggers": "|".join(self.triggers) if self.triggers else "-",
+            "active_route": self.active_route or self.route,
+            "approval": "REQUIRED" if self.approval_required else "-",
+            "errors": self.error_count,
+        }
+
+
+def assess_mapping(
+    mapping: MappingIR,
+    *,
+    reusable_mappings: Sequence[MappingIR] | Mapping[str, MappingIR] | None = None,
+) -> AssessmentRecord:
+    """Score one MappingIR and determine its migration route."""
+    rm_index = ReusableMappingIndex(reusable_mappings)
+    est_tokens = max(100, int(len(mapping.model_dump_json()) / 3.5))
+    folder = mapping.folder_name or mapping.project_name or "DEFAULT"
+    all_kms_set = {km.name for c in mapping.components for km in c.knowledge_modules}
+    diags: list[ConversionDiagnostic] = []
+
+    med_triggers: list[str] = []
+    high_triggers: list[str] = []
+    offload_triggers: list[str] = []
+
+    comp_count = len(mapping.components)
+    src_count = len(mapping.source_components)
+    tgt_count = len(mapping.target_components)
+    comp_types = [c.comp_type for c in mapping.components]
+    lookup_count = comp_types.count("LOOKUP")
+    reusable_count = sum(1 for c in mapping.components if is_reusable_component(c))
+
+    if comp_count > 25:
+        high_triggers.append("COMPONENTS_25_PLUS")
+    elif comp_count >= 13:
+        high_triggers.append("COMPONENTS_13_TO_25")
+    elif comp_count >= 5:
+        med_triggers.append("COMPONENTS_5_TO_12")
+
+    if src_count >= 2:
+        med_triggers.append("MULTI_SOURCE")
+    if tgt_count >= 2:
+        med_triggers.append("MULTI_TARGET")
+
+    if lookup_count >= 4:
+        high_triggers.append("LOOKUPS_4_PLUS")
+    elif lookup_count >= 1:
+        med_triggers.append("LOOKUPS_1_TO_3")
+
+    if reusable_count >= 3:
+        high_triggers.append("REUSABLE_3_PLUS")
+    elif reusable_count >= 1:
+        med_triggers.append("REUSABLE_MAPPING")
+
+    for cts, label in (
+        (("SPLIT", "SPLITTER"), "SPLIT_FANOUT"),
+        (("AGGREGATE",), "AGGREGATE"),
+        (("SET",), "SET_OPERATOR"),
+        (("SUBQUERY_FILTER", "SUBQUERYFILTER"), "SUBQUERY_FILTER"),
+        (("DATASET",), "DATASET_UNFOLD"),
+    ):
+        if any(ct in comp_types for ct in cts):
+            med_triggers.append(label)
+
+    for cts, label in (
+        (("PIVOT",), "PIVOT"),
+        (("UNPIVOT",), "UNPIVOT"),
+        (("TABLE_FUNCTION", "TABLEFUNCTION"), "TABLE_FUNCTION"),
+        (("DIMENSION",), "OLAP_DIMENSION"),
+        (("CUBE",), "OLAP_CUBE"),
+    ):
+        if any(ct in comp_types for ct in cts):
+            high_triggers.append(label)
+
+    blockers: list[str] = []
+    unsupported = sorted(
+        {
+            c.comp_type
+            for c in mapping.components
+            if not _is_deterministic_component(c.comp_type, c.role, mapping.is_reusable)
+        }
+    )
+    if unsupported:
+        blockers.append("UNSUPPORTED_COMPONENT")
+        for c in mapping.components:
+            if c.comp_type in unsupported:
+                diags.append(
+                    ConversionDiagnostic.from_code(
+                        "ODI-ANA-005",
+                        source_artifact=mapping.artifact_id,
+                        component_name=c.name,
+                        message=(
+                            f"Component '{c.name}' has type '{c.comp_type}' (role {c.role}), which the "
+                            "deterministic engine does not convert."
+                        ),
+                    )
+                )
+    if tgt_count == 0:
+        blockers.append("NO_TARGET")
+        diags.append(
+            ConversionDiagnostic.from_code(
+                "ODI-ANA-007",
+                source_artifact=mapping.artifact_id,
+                message=f"Mapping '{mapping.mapping_name}' has no target datastore.",
+            )
+        )
+    graph = build_component_graph(mapping)
+    if graph.defects:
+        blockers.append("GRAPH_DEFECT")
+        diags.append(
+            ConversionDiagnostic.from_code(
+                "ODI-ANA-006",
+                source_artifact=mapping.artifact_id,
+                message=f"Mapping '{mapping.mapping_name}': {'; '.join(graph.defects)}.",
+            )
+        )
+    ingest_errors = [d for d in mapping.ingest_diagnostics if d.severity == ErrorSeverity.ERROR]
+    if ingest_errors:
+        blockers.append("INGEST_ERRORS")
+        codes = sorted({d.code for d in ingest_errors})
+        diags.append(
+            ConversionDiagnostic.from_code(
+                "ODI-ANA-009",
+                source_artifact=mapping.artifact_id,
+                message=(
+                    f"Mapping '{mapping.mapping_name}' has {len(ingest_errors)} ingest ERROR diagnostic(s) "
+                    f"({', '.join(codes)}); the deterministic route is blocked."
+                ),
+            )
+        )
+        diags.extend(ingest_errors)
+
+    inspected_reusable_comps: list[ComponentIR] = []
+
+    def _inspect_reusable_component(
+        caller: MappingIR,
+        caller_graph_upstream: dict[str, list[str]],
+        comp: ComponentIR,
+        prefix: str,
+        stack: frozenset[str],
+    ) -> None:
+        _, fl_err = parse_is_flatten(comp)
+        if fl_err:
+            blockers.append("UNSUPPORTED_COMPONENT")
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ANA-005",
+                    source_artifact=mapping.artifact_id,
+                    component_name=prefix,
+                    message=fl_err,
+                )
+            )
+            return
+        res = rm_index.resolve(comp, caller_mapping=caller)
+        if res.mapping is None:
+            blockers.append("UNSUPPORTED_COMPONENT")
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ANA-005",
+                    source_artifact=mapping.artifact_id,
+                    component_name=prefix,
+                    message=(
+                        f"Component '{prefix}' has type '{comp.comp_type}', whose reusable mapping "
+                        f"definition could not be resolved ({res.error})."
+                    ),
+                )
+            )
+            return
+        rm = res.mapping
+        aid_u = rm.artifact_id.upper()
+        if aid_u in stack:
+            blockers.append("GRAPH_DEFECT")
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ANA-006",
+                    source_artifact=mapping.artifact_id,
+                    component_name=prefix,
+                    message=f"Cyclic reusable mapping reference involving '{rm.artifact_id}'.",
+                )
+            )
+            return
+        next_stack = stack | {aid_u}
+        in_sigs = input_signatures(rm)
+        out_sigs = output_signatures(rm)
+        ups = caller_graph_upstream.get(comp.name, [])
+        if in_sigs and not ups:
+            blockers.append("GRAPH_DEFECT")
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ANA-006",
+                    source_artifact=mapping.artifact_id,
+                    component_name=prefix,
+                    message=(
+                        f"Reusable mapping component '{prefix}' ({rm.mapping_name}) requires "
+                        f"{len(in_sigs)} input(s) but has no upstream connection."
+                    ),
+                )
+            )
+        elif not in_sigs and ups:
+            blockers.append("GRAPH_DEFECT")
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ANA-006",
+                    source_artifact=mapping.artifact_id,
+                    component_name=prefix,
+                    message=(
+                        f"Source-backed reusable mapping component '{prefix}' ({rm.mapping_name}) "
+                        f"has no INPUTSIGNATURE but receives upstream connection(s) {ups}."
+                    ),
+                )
+            )
+        if not out_sigs or rm.target_components:
+            blockers.append("UNSUPPORTED_COMPONENT")
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ANA-005",
+                    source_artifact=mapping.artifact_id,
+                    component_name=prefix,
+                    message=(
+                        f"Reusable mapping '{rm.mapping_name}' must expose OUTPUTSIGNATURE(s) "
+                        "without internal TARGET datastores."
+                    ),
+                )
+            )
+        rm_graph = build_component_graph(rm)
+        if rm_graph.defects:
+            blockers.append("GRAPH_DEFECT")
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ANA-006",
+                    source_artifact=mapping.artifact_id,
+                    component_name=prefix,
+                    message=f"Reusable mapping '{rm.mapping_name}': {'; '.join(rm_graph.defects)}.",
+                )
+            )
+        rm_ingest_errors = [d for d in rm.ingest_diagnostics if d.severity == ErrorSeverity.ERROR]
+        if rm_ingest_errors:
+            blockers.append("INGEST_ERRORS")
+            codes = sorted({d.code for d in rm_ingest_errors})
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ANA-009",
+                    source_artifact=mapping.artifact_id,
+                    component_name=prefix,
+                    message=(
+                        f"Reusable mapping '{rm.mapping_name}' has {len(rm_ingest_errors)} ingest "
+                        f"ERROR diagnostic(s) ({', '.join(codes)}); the deterministic route is blocked."
+                    ),
+                )
+            )
+            diags.extend(rm_ingest_errors)
+        for ic in rm.components:
+            inspected_reusable_comps.append(ic)
+            all_kms_set.update(km.name for km in ic.knowledge_modules)
+            if not _is_deterministic_component(ic.comp_type, ic.role, is_reusable=True):
+                blockers.append("UNSUPPORTED_COMPONENT")
+                diags.append(
+                    ConversionDiagnostic.from_code(
+                        "ODI-ANA-005",
+                        source_artifact=mapping.artifact_id,
+                        component_name=f"{prefix}/{ic.name}",
+                        message=(
+                            f"Component '{ic.name}' inside reusable mapping '{rm.mapping_name}' has "
+                            f"type '{ic.comp_type}' (role {ic.role}), which the deterministic engine "
+                            "does not convert."
+                        ),
+                    )
+                )
+            elif is_reusable_component(ic):
+                _inspect_reusable_component(rm, rm_graph.upstream, ic, f"{prefix}/{ic.name}", next_stack)
+
+    for c in mapping.components:
+        if is_reusable_component(c):
+            _inspect_reusable_component(mapping, graph.upstream, c, c.name, frozenset())
+
+    blockers = list(dict.fromkeys(blockers))
+    all_comps = [*mapping.components, *inspected_reusable_comps]
+    all_comp_types = [c.comp_type for c in all_comps]
+    all_kms = sorted(all_kms_set)
+
+    if "FILE" in all_comp_types:
+        offload_triggers.append("FILE_DATASTORE")
+
+    for comp in all_comps:
+        for km in comp.knowledge_modules:
+            km_up = km.name.upper()
+            intg_up = (km.integration_type or "").upper()
+            if km.has_non_sql_steps:
+                offload_triggers.append("NON_SQL_KM_OR_PROC")
+                diags.append(
+                    ConversionDiagnostic.from_code(
+                        "ODI-GEN-001",
+                        source_artifact=mapping.artifact_id,
+                        component_name=comp.name,
+                        message=f"Knowledge Module / Procedure '{km.name}' contains non-SQL scripting steps.",
+                    )
+                )
+            if km.km_type == "JKM" or km.options.get("JOURNALIZED_DATA_ONLY", "").lower() == "true":
+                offload_triggers.append("JKM_CDC_OFFLOAD")
+            if km.km_type == "LKM" or any(kw in km_up for kw in _OFFLOAD_KM_KEYWORDS):
+                offload_triggers.append("LKM_TRANSPORT_OFFLOAD")
+            if "SLOWLY_CHANGING_DIMENSION" in intg_up or "SLOWLY CHANGING DIMENSION" in km_up:
+                high_triggers.append("IKM_SCD2_SNAPSHOT")
+            elif km.km_type == "IKM" and ("INCREMENTAL" in km_up or "MERGE" in km_up):
+                med_triggers.append("IKM_INCREMENTAL_MERGE")
+            if km.km_type == "CKM":
+                med_triggers.append("CKM_DATA_QUALITY")
+
+        if comp.comp_type == "LOOKUP":
+            mm = (comp.properties.get("MULTIPLE_MATCH_ROWS") or "").upper()
+            if mm in ("ANY", "USE_ANY"):
+                high_triggers.append("MULTI_MATCH_ANY_LOOKUP")
+
+        texts = list(comp.properties.values()) + [a.expression or "" for a in comp.attributes]
+        texts += [
+            ie.get("expression") or ""
+            for a in comp.attributes
+            for ie in a.input_expressions.values()
+        ]
+        for text in texts:
+            if _ODI_REF_RE.search(text):
+                high_triggers.append("ODI_REF_SUBSTITUTION")
+            if _ORACLE_PROPRIETARY_RE.search(text):
+                high_triggers.append("ORACLE_PROPRIETARY_SQL")
+
+    for text in mapping.deploy_props.values():
+        if _ODI_REF_RE.search(text):
+            high_triggers.append("ODI_REF_SUBSTITUTION")
+
+    offload_triggers = list(dict.fromkeys(offload_triggers))
+    high_triggers = list(dict.fromkeys(high_triggers))
+    med_triggers = list(dict.fromkeys(med_triggers))
+
+    if offload_triggers:
+        diags.append(
+            ConversionDiagnostic.from_code(
+                "ODI-ANA-003",
+                source_artifact=mapping.artifact_id,
+                message=(
+                    f"Mapping '{mapping.mapping_name}' requires E-vs-T offload "
+                    f"({', '.join(offload_triggers)})."
+                ),
+            )
+        )
+        tier: ComplexityTier = "VERY_HIGH"
+        route: MigrationRoute = "OFFLOAD_ETL"
+        all_triggers = offload_triggers + high_triggers + med_triggers + blockers
+    else:
+        all_triggers = high_triggers + med_triggers + blockers
+        if comp_count > 25 or len(high_triggers) >= 3:
+            tier = "VERY_HIGH"
+            route = "HYBRID_LLM"
+        elif high_triggers:
+            tier = "HIGH"
+            route = "HYBRID_LLM"
+        elif med_triggers:
+            tier = "MEDIUM"
+            route = "DETERMINISTIC"
+        else:
+            tier = "LOW"
+            route = "DETERMINISTIC"
+        if blockers and route == "DETERMINISTIC":
+            route = "HYBRID_LLM"
+            tier = "HIGH"
+
+    active_route = route
+    approval_required = False
+    if mapping.activity_status == "DORMANT":
+        route = "SKIP_DORMANT"
+        approval_required = True
+        all_triggers = ["ZERO_RUNS_12M", *all_triggers]
+        diags.append(
+            ConversionDiagnostic.from_code(
+                "ODI-ANA-008",
+                source_artifact=mapping.artifact_id,
+                message=(
+                    f"Mapping '{mapping.mapping_name}' is DORMANT; route SKIP_DORMANT needs explicit "
+                    f"approval in the proposal. Without approval it is converted via {active_route}."
+                ),
+            )
+        )
+
+    return AssessmentRecord(
+        artifact_id=mapping.artifact_id,
+        mapping_name=mapping.mapping_name,
+        folder_name=folder,
+        package_name=mapping.package_name,
+        activity_status=mapping.activity_status,
+        complexity_tier=tier,
+        route=route,
+        estimated_tokens=est_tokens,
+        triggers=all_triggers,
+        kms=all_kms,
+        diagnostics=diags,
+        active_route=active_route,
+        approval_required=approval_required,
+    )
+
+
+def _is_deterministic_component(comp_type: str, role: str, is_reusable: bool) -> bool:
+    if role in ("SOURCE", "TARGET"):
+        return comp_type in DETERMINISTIC_DATASTORE_TYPES
+    if role == "SIGNATURE":
+        return is_reusable
+    return comp_type in DETERMINISTIC_TRANSFORM_TYPES

@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+from airflow import DAG
+from airflow.exceptions import AirflowFailException
+from airflow.operators.python import PythonOperator
+
+DAG_ID = {{ shared_staging_dag_id | py_str }}
+DBT_PROJECT_PATH = Path({{ dbt_project_path | py_str }})
+DBT_EXECUTABLE_PATH = {{ dbt_executable_path | py_str }}
+PROFILES_YML_PATH = Path({{ profiles_yml_path | py_str }})
+PROFILE_NAME = {{ profile_name | py_str }}
+TARGET_NAME = {{ target_name | py_str }}
+SHARED_STAGING_PATH = DBT_PROJECT_PATH / "target" / "dag_manifests" / "shared_staging.json"
+SHARED_STAGING_VARIABLE = {{ shared_staging_variable | py_str }}
+
+
+def _slice_seal_ok(data: dict) -> bool:
+    meta = data["dag_slice"]
+    claimed = meta.get("content_sha256")
+    meta["content_sha256"] = ""
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    meta["content_sha256"] = claimed
+    return bool(claimed) and hashlib.sha256(canonical.encode("utf-8")).hexdigest() == claimed
+
+
+def _shared_staging() -> dict:
+    rerun = "run `{{ tool }} dag-manifests` after `dbt parse` and deploy target/dag_manifests"
+    try:
+        data = json.loads(SHARED_STAGING_PATH.read_text(encoding="utf-8"))
+        meta = data["dag_slice"]
+        sealed = _slice_seal_ok(data)
+        views, files = dict(meta["views"]), dict(meta["files"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RuntimeError(f"{DAG_ID}: cannot read {SHARED_STAGING_PATH}: {rerun}") from exc
+    if not sealed:
+        raise RuntimeError(f"{DAG_ID}: {SHARED_STAGING_PATH} was edited after it was written: {rerun}")
+    for rel, digest in sorted(files.items()):
+        try:
+            actual = hashlib.sha256((DBT_PROJECT_PATH / rel).read_bytes()).hexdigest()
+        except OSError:
+            actual = None
+        if actual != digest:
+            raise RuntimeError(f"{DAG_ID}: {rel} changed after shared_staging.json was written: {rerun}")
+    return {"views": views, "held_back": dict(meta.get("held_back") or {})}
+
+
+SHARED_STAGING = _shared_staging()
+
+
+def _build_shared_staging(**context: object) -> None:
+    from airflow.models import Variable
+
+    staging = _shared_staging()
+    views = staging["views"]
+    for reason in sorted(staging["held_back"].values()):
+        print(f"Not built here (the DAGs that read it do not import): {reason}")
+    recorded = Variable.get(SHARED_STAGING_VARIABLE, default_var={}, deserialize_json=True)
+    if not isinstance(recorded, dict):
+        recorded = {}
+    dag_run = context.get("dag_run")
+    conf = getattr(dag_run, "conf", None) or {}
+    rebuild_all = conf.get("rebuild_all") is True
+    todo = sorted(v for v, version in views.items() if rebuild_all or recorded.get(v) != version)
+    kept = {v: ver for v, ver in recorded.items() if views.get(v) == ver and v not in todo}
+    Variable.set(SHARED_STAGING_VARIABLE, kept, serialize_json=True)
+    if not todo:
+        print("Every shared staging view is built at its deployed version.")
+        return
+    with tempfile.TemporaryDirectory(prefix="shared_staging_") as tmp:
+        target_path = os.path.join(tmp, "target")
+        cmd = [
+            DBT_EXECUTABLE_PATH, "run", "--select", *todo,
+            "--project-dir", str(DBT_PROJECT_PATH),
+            "--profiles-dir", str(PROFILES_YML_PATH.parent),
+            "--profile", PROFILE_NAME, "--target", TARGET_NAME,
+            "--target-path", target_path, "--log-path", os.path.join(tmp, "logs"),
+        ]
+        print("Running: " + " ".join(cmd))
+        proc = subprocess.run(cmd, cwd=str(DBT_PROJECT_PATH), capture_output=True, text=True, check=False)
+        print(proc.stdout[-50000:])
+        print(proc.stderr[-50000:])
+        built: set[str] = set()
+        try:
+            results = json.loads(Path(target_path, "run_results.json").read_text(encoding="utf-8"))
+            for row in results.get("results") or []:
+                name = str(row.get("unique_id", "")).rsplit(".", 1)[-1]
+                if row.get("status") == "success" and name in todo:
+                    built.add(name)
+        except (OSError, ValueError, AttributeError):
+            built = set()
+    kept.update({v: views[v] for v in sorted(built)})
+    Variable.set(SHARED_STAGING_VARIABLE, kept, serialize_json=True)
+    failed = [v for v in todo if v not in built]
+    if proc.returncode != 0 or failed:
+        raise AirflowFailException(
+            f"dbt run exited {proc.returncode}; shared staging views not built: {', '.join(failed) or '-'}"
+        )
+
+
+with DAG(
+    dag_id=DAG_ID,
+    schedule=None,
+    start_date=datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=1,
+    doc_md={{ doc_md | py_str }},
+    tags={{ tags | py_literal }},
+) as dag:
+    build_shared_staging_views = PythonOperator(
+        task_id="build_shared_staging_views",
+        python_callable=_build_shared_staging,
+    )

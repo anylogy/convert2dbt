@@ -1,0 +1,20 @@
+interactions:
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 200
+      reply_files:
+        models/marts/demo/dim_orders.sql: |
+          {{ config(materialized='table') }}
+          -- TODO(odi2dbt): verify __ODI_LIT_001__ from 10.99.88.77
+          select ORDER_ID as ORDER_ID,
+                 coalesce(CUSTOMER_EMAIL, '__ODI_LIT_001__') as CUSTOMER_EMAIL
+          from {{ ref('stg_raw__orders') }}
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 200
+      reply_files:
+        models/marts/demo/dim_orders.sql: |
+          {{ config(materialized='table') }}
+          select ORDER_ID as ORDER_ID,
+                 coalesce(CUSTOMER_EMAIL, '__ODI_LIT_001__') as CUSTOMER_EMAIL
+          from {{ ref('stg_raw__orders') }}

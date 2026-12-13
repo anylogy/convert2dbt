@@ -1,0 +1,61 @@
+{% set anti_join = anti_join_keys is defined and anti_join_keys %}
+{{ "{{" }}
+    config(
+        materialized={{ materialization | jinja_str }}{% if materialization == 'incremental' %},
+        on_schema_change='fail'{% endif %}{% if unique_key %},
+        unique_key={{ unique_key | tojson }}{% endif %}{% if merge_update_columns is defined and merge_update_columns is not none and unique_key %},
+        incremental_strategy='merge',
+        merge_update_columns={{ merge_update_columns | tojson }}{% endif %}{% if anti_join %},
+        incremental_strategy='append'{% endif %},
+        tags={{ tags | tojson }}
+    )
+{{ "}}" }}
+{% if write_mode_warnings is defined and write_mode_warnings %}
+{% for warn in write_mode_warnings %}
+-- WARNING(inf2dbt): {{ warn | sql_comment }}
+{% endfor %}
+{% endif %}
+
+with
+{% for cte in ctes %}
+{% if cte.comment %}
+{{ cte.comment | sql_comment_lines }}
+{% endif %}
+{{ cte.name }} as (
+{{ cte.sql | sql_indent }}
+){{ "," if not loop.last or anti_join else "" }}
+
+{% endfor %}
+{% if anti_join %}
+{{ anti_join_cte }} as (
+    select
+{% for proj in final_projections %}
+        {{ proj }}{{ "," if not loop.last else "" }}
+{% endfor %}
+    from {{ final_from }}
+)
+
+-- Insert-only load: rows whose key is already in the target are not inserted (PowerCenter
+-- rejects the duplicate-key insert and the existing row stays unchanged).
+select
+{% for col in anti_join_columns %}
+    {{ col }}{{ "," if not loop.last else "" }}
+{% endfor %}
+from {{ anti_join_cte }}
+{{ "{%" }} if is_incremental() {{ "%}" }}
+where not exists (
+    select 1
+    from {{ "{{" }} this {{ "}}" }} infa_tgt
+    where {% for key in anti_join_keys %}{% if not loop.first %}
+
+        and {% endif %}infa_tgt.{{ key }} = {{ anti_join_cte }}.{{ key }}{% endfor %}
+
+)
+{{ "{%" }} endif {{ "%}" }}
+{% else %}
+select
+{% for proj in final_projections %}
+    {{ proj }}{{ "," if not loop.last else "" }}
+{% endfor %}
+from {{ final_from }}
+{% endif %}

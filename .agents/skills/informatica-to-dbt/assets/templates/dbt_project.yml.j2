@@ -1,0 +1,34 @@
+name: '{{ project_name }}'
+version: '1.0.0'
+config-version: 2
+
+profile: '{{ profile_name }}'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+{% if dbt_vars %}
+vars:
+{% for key, val in dbt_vars.items() %}
+  {{ key | dbt_yaml_name }}: {{ val | dbt_yaml_value }}
+{% endfor %}
+{% endif %}
+
+models:
+  {{ project_name }}:
+    staging:
+      +materialized: view
+    intermediate:
+      +materialized: ephemeral
+    marts:
+      +materialized: table
+  audit_helper_ext:
+    +enabled: false

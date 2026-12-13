@@ -1,0 +1,69 @@
+import hashlib
+import json
+from datetime import datetime
+from pathlib import Path
+{% if uses_pendulum %}
+
+import pendulum
+{% endif %}
+
+from cosmos import (
+    DbtDag,
+    ExecutionConfig,
+    ExecutionMode,
+    LoadMode,
+    ProfileConfig,
+    ProjectConfig,
+    RenderConfig,
+)
+
+DAG_ID = {{ dag_id | py_str }}
+DBT_GROUP_ID = {{ dbt_group_id | py_str }}
+DBT_PROJECT_PATH = Path({{ dbt_project_path | py_str }})
+DBT_EXECUTABLE_PATH = {{ dbt_executable_path | py_str }}
+
+TRIGGER_MODEL = {{ trigger_model | py_str }}
+LEGACY_SCHEDULE = {{ legacy_schedule | py_str }}
+DAG_DOC_MD = {{ dag_doc_md | py_str }}
+{% include "dag_manifest_slices.py.j2" %}
+
+
+{{ dag_var_name }} = DbtDag(
+    dag_id=DAG_ID,
+{% if start_date_tz %}
+    start_date=pendulum.datetime({{ start_date | map("py_literal") | join(", ") }}, tz={{ start_date_tz | py_str }}),
+{% else %}
+    start_date=datetime({{ start_date | map("py_literal") | join(", ") }}),
+{% endif %}
+{% if trigger_model == "external_scheduler" %}
+    schedule=None,
+{% else %}
+    schedule={{ schedule | py_literal }},
+{% endif %}
+    catchup=False,
+    max_active_runs={{ max_active_runs | py_literal }},
+    doc_md=DAG_DOC_MD,
+{% if dag_params %}
+    params={{ dag_params | py_literal }},
+{% endif %}
+    project_config=ProjectConfig(
+        dbt_project_path=DBT_PROJECT_PATH,
+        manifest_path=_dbt_manifest_slice(DBT_GROUP_ID),
+{% if dbt_vars %}
+        dbt_vars={{ dbt_vars | py_literal }},
+{% endif %}
+    ),
+    profile_config=ProfileConfig(
+        profile_name={{ profile_name | py_str }},
+        target_name={{ target_name | py_str }},
+        profiles_yml_filepath=Path({{ profiles_yml_path | py_str }}),
+    ),
+    execution_config=ExecutionConfig(
+        execution_mode=ExecutionMode.LOCAL,
+        dbt_executable_path=DBT_EXECUTABLE_PATH,
+    ),
+    render_config=RenderConfig(
+        load_method=LoadMode.DBT_MANIFEST,
+    ),
+    tags={{ tags | py_literal }},
+)

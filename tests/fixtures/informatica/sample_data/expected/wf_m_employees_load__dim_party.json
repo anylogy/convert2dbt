@@ -1,0 +1,22 @@
+{
+  "fixture": "wf_m_employees_load.XML",
+  "workflow": "wf_m_employees_load",
+  "mapping": "m_employees_load",
+  "target_table": "dim_party",
+  "source_inputs": ["employees.csv", "infa_fixtures.par"],
+  "sort_by": ["full_name"],
+  "row_count": 11,
+  "columns": [
+    {"name": "party_id", "duckdb_type": "INTEGER"},
+    {"name": "full_name", "duckdb_type": "VARCHAR"},
+    {"name": "dated_hired", "duckdb_type": "TIMESTAMP"},
+    {"name": "days_employeed", "duckdb_type": "INTEGER"},
+    {"name": "created_ts", "duckdb_type": "TIMESTAMP"},
+    {"name": "active_ind", "duckdb_type": "VARCHAR"},
+    {"name": "location_name", "duckdb_type": "VARCHAR"}
+  ],
+  "dynamic_columns": {
+    "created_ts": "utc_run_timestamp",
+    "days_employeed": "days_between_dated_hired_and_created_ts"
+  }
+}

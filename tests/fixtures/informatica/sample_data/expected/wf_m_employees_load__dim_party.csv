@@ -1,0 +1,12 @@
+party_id,full_name,dated_hired,days_employeed,created_ts,active_ind,location_name
+,ABCDE FilteredVar,2022-09-01 00:00:00,,,Y,
+,Ada Lovelace,2021-03-15 00:00:00,,,Y,
+,Alan Turing,2022-07-01 00:00:00,,,Y,
+,Barbara Liskov,2025-02-14 00:00:00,,,Y,
+,Donald Knuth,2021-11-12 00:00:00,,,Y,
+,Excluded Dept,2023-04-11 00:00:00,,,Y,
+,Excluded YYY,2023-04-12 00:00:00,,,Y,
+,Grace Hopper,2020-06-10 00:00:00,,,Y,
+,Katherine Johnson,2023-01-20 00:00:00,,,Y,
+,Legacy User,2022-08-19 00:00:00,,,Y,
+,Margaret Hamilton,2024-05-05 00:00:00,,,Y,

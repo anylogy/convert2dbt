@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling==1.33.0"]  # pinned: CI compares the vendored wheel with a rebuild
+build-backend = "hatchling.build"
+
+[project]
+name = "inf2dbt"
+version = "0.1.0"
+description = "Air-gapped Informatica PowerCenter to dbt-core v1 and Airflow/Cosmos migration toolkit."
+license = "LicenseRef-Anylogy-FSL-1.1-ALv2-Personal"
+license-files = ["LICENSE"]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "duckdb~=2.0.1",
+    "jinja2~=3.1.6",
+    "lxml~=6.2.1",
+    "openai~=3.63.0",
+    "pydantic~=2.14.4",
+    "pyyaml~=6.0.4",
+    "sqlglot~=30.38.0",
+    "toon-format~=1.2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest~=9.2.0",
+    "pytest-xdist~=3.9.0",
+    "ruff~=0.17.6",
+]
+
+[project.scripts]
+inf2dbt = "inf2dbt.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/inf2dbt"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"assets/templates" = "inf2dbt/_assets/templates"
+"assets/prompts" = "inf2dbt/_assets/prompts"
+"vendor/dbt_packages" = "inf2dbt/_vendor/dbt_packages"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

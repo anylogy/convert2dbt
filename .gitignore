@@ -1,0 +1,17 @@
+# Local tool caches
+.ruff_cache/
+__pycache__/
+
+# Skill eval workspaces (skill-creator writes <skill>-workspace/ next to the skill)
+.agents/skills/*-workspace/
+
+# Local converter state and secrets
+.inf2dbt/
+.odi2dbt/
+.env.airgap
+
+# Runtime wheelhouse: built on a connected host from requirements-runtime.lock.txt, never committed
+.agents/skills/*/vendor/wheels/runtime/
+
+# Local gate logs (make check)
+.logs/

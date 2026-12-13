@@ -1,0 +1,12 @@
+interactions:
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 200
+      reply: |
+        {"files": [{"relative_path": "models/marts/fin/fct_delta.sql", "file_kind": "sql_model",
+          "content": "{{ config(materialized='table') }}\nselect acct_id, IIF(acct_id > 0, 1, 0) as o_delta\nfrom {{ ref('stg_fin__src') }}\n"}],
+         "diagnostics": []}
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 500
+      json: {error: {message: "upstream model unavailable", type: "server_error"}}

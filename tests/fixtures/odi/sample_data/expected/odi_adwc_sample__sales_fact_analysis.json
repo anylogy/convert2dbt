@@ -1,0 +1,17 @@
+{
+  "fixture": "odi_adwc_sample.xml",
+  "mapping": "MAP Load SALES FACT ANALYSIS",
+  "target_table": "sales_fact_analysis",
+  "source_inputs": ["ORDERS_FILE_sample.csv", "SRC_PRODUCT.csv", "CUSTOMER_SRC_FILE_sample.csv"],
+  "sort_by": ["SALES_YEAR", "PRODUCT_FAMILY", "SALES_REGION"],
+  "row_count": 5,
+  "columns": [
+    {"name": "SALES_YEAR", "duckdb_type": "VARCHAR"},
+    {"name": "PRODUCT_FAMILY", "duckdb_type": "VARCHAR"},
+    {"name": "SALES_REGION", "duckdb_type": "VARCHAR"},
+    {"name": "SALES_AMT", "duckdb_type": "DECIMAL(20,0)"},
+    {"name": "YOY_GROWTH_PCT", "duckdb_type": "DECIMAL(10,2)"},
+    {"name": "TOTAL_YR_PRODUCT_AMT", "duckdb_type": "DECIMAL(20,0)"},
+    {"name": "PRIOR_3_YR_HIGH", "duckdb_type": "DECIMAL(20,0)"}
+  ]
+}

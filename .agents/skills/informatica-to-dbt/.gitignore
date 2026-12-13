@@ -1,0 +1,10 @@
+.venv/
+.pytest_cache/
+.ruff_cache/
+.inf2dbt/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.env.airgap

@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a parsing, conversion, validation, or reconciliation defect
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: skill
+    attributes:
+      label: Affected skill
+      options:
+        - informatica-to-dbt (inf2dbt)
+        - odi-to-dbt (odi2dbt)
+        - Both skills
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: Describe the incorrect behavior and include any diagnostic codes (INF-* or ODI-*).
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal synthetic reproduction
+      description: Paste a sanitized XML snippet and the exact CLI command. Do not include proprietary data or credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: State what the CLI should emit or block.
+    validations:
+      required: true

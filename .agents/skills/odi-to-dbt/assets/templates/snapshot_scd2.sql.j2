@@ -1,0 +1,21 @@
+{{ provenance_header }}
+-- {{ todo | sql_comment }}
+{{ '{%' }} snapshot {{ snapshot_name }} {{ '%}' }}
+
+{{ '{{' }} config(
+    target_schema={{ target_schema | jinja_str }},
+    unique_key={{ unique_key | jinja_list if unique_key else ("TODO(odi2dbt): ODI-GEN-003 no natural key" | jinja_str) }},
+    strategy={{ strategy | jinja_str }}{% if strategy == "check" %},
+    check_cols={{ check_cols | jinja_list }}{% elif updated_at %},
+    updated_at={{ updated_at | jinja_str }}{% endif %}
+
+) {{ '}}' }}
+
+select
+{% for col in columns %}
+    {{ col }}{% if not loop.last %},{% endif %}
+
+{% endfor %}
+from {{ '{{' }} ref({{ upstream_ref | jinja_str }}) {{ '}}' }}
+
+{{ '{%' }} endsnapshot {{ '%}' }}

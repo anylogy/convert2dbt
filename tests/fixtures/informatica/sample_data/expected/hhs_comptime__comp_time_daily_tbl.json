@@ -1,0 +1,27 @@
+{
+  "fixture": "hhs_comptime.xml",
+  "workflow": "wf_COMPTIME",
+  "mapping": "m_COMPTIME_Load_COMP_TIME_DAILY_TBL",
+  "target_table": "comp_time_daily_tbl",
+  "source_inputs": ["comptime_u0287d01.csv", "pay_period.csv", "infa_fixtures.par"],
+  "sort_by": ["ssn"],
+  "row_count": 9,
+  "columns": [
+    {"name": "pp_end_year", "duckdb_type": "DECIMAL(4,0)"},
+    {"name": "pp_num", "duckdb_type": "DECIMAL(2,0)"},
+    {"name": "pp_year_num", "duckdb_type": "DECIMAL(6,0)"},
+    {"name": "ssn", "duckdb_type": "VARCHAR"},
+    {"name": "name", "duckdb_type": "VARCHAR"},
+    {"name": "current_acct", "duckdb_type": "VARCHAR"},
+    {"name": "current_org", "duckdb_type": "VARCHAR"},
+    {"name": "flsa_status", "duckdb_type": "VARCHAR"},
+    {"name": "comp_time_cur_bal", "duckdb_type": "DECIMAL(8,2)"},
+    {"name": "comp_time_year_earned", "duckdb_type": "DECIMAL(4,0)"},
+    {"name": "pp_end_date", "duckdb_type": "TIMESTAMP"},
+    {"name": "daily_date_earned", "duckdb_type": "TIMESTAMP"},
+    {"name": "comp_time_rate", "duckdb_type": "DECIMAL(6,2)"},
+    {"name": "comp_time_hours", "duckdb_type": "DECIMAL(8,2)"},
+    {"name": "comp_time_undef", "duckdb_type": "DECIMAL(6,0)"}
+  ],
+  "dynamic_columns": {}
+}

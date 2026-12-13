@@ -1,0 +1,14 @@
+{
+  "fixture": "odi_etl_offload_bdc.xml",
+  "mapping": "MAP Load Product Source Table from File",
+  "target_table": "product",
+  "source_inputs": ["SRC_PRODUCT.csv"],
+  "sort_by": ["PRODUCT_ID"],
+  "row_count": 16,
+  "columns": [
+    {"name": "PRODUCT_ID", "duckdb_type": "DECIMAL(12,0)"},
+    {"name": "PRODUCT_NAME", "duckdb_type": "VARCHAR"},
+    {"name": "PRICE", "duckdb_type": "DECIMAL(12,0)"},
+    {"name": "PRODUCT_FAMILY", "duckdb_type": "VARCHAR"}
+  ]
+}

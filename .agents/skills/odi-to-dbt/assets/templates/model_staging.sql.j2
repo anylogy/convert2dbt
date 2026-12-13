@@ -1,0 +1,16 @@
+{{ provenance_header }}
+{{ '{{' }} config(materialized='view') {{ '}}' }}
+
+with source_data as (
+    select
+{% for col in columns %}
+        {{ col }}{% if not loop.last %},{% endif %}
+
+{% endfor %}
+    from {{ '{{' }} source({{ source_schema | jinja_str }}, {{ source_table | jinja_str }}) {{ '}}' }}
+{% if where_clause %}
+    where {{ where_clause }}
+{% endif %}
+)
+
+select * from source_data

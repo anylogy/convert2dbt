@@ -1,0 +1,15 @@
+{
+  "fixture": "odi_etl_offload_bdc.xml",
+  "mapping": "MAP Load Customer Source Table from File",
+  "target_table": "customer",
+  "source_inputs": ["CUSTOMER_SRC_FILE_sample.csv"],
+  "sort_by": ["CUSTOMER_ID"],
+  "row_count": 50,
+  "columns": [
+    {"name": "CUSTOMER_ID", "duckdb_type": "DECIMAL(10,0)"},
+    {"name": "FIRST_NAME", "duckdb_type": "VARCHAR"},
+    {"name": "LAST_NAME", "duckdb_type": "VARCHAR"},
+    {"name": "REGION", "duckdb_type": "VARCHAR"},
+    {"name": "CITY", "duckdb_type": "VARCHAR"}
+  ]
+}

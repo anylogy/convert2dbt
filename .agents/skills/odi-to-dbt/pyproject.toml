@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "odi2dbt"
+version = "0.1.0"
+description = "Air-gapped Oracle Data Integrator (ODI) 12c to dbt-core v1 and Apache Airflow (astronomer-cosmos) migration toolkit"
+license = "LicenseRef-Anylogy-FSL-1.1-ALv2-Personal"
+license-files = ["LICENSE"]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "duckdb~=2.0.1",
+    "jinja2~=3.1.6",
+    "lxml~=6.2.1",
+    "openai~=3.63.0",
+    "pydantic~=2.14.4",
+    "pyyaml~=6.0.4",
+    "sqlglot~=30.38.0",
+    "toon-format~=1.2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest~=9.2.0",
+    "pytest-xdist~=3.9.0",
+    "ruff~=0.17.6",
+]
+
+[project.scripts]
+odi2dbt = "odi2dbt.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/odi2dbt"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"assets/templates" = "odi2dbt/_assets/templates"
+"assets/prompts" = "odi2dbt/_assets/prompts"
+"vendor/dbt_packages" = "odi2dbt/_vendor/dbt_packages"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]

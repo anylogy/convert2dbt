@@ -1,0 +1,18 @@
+version: 2
+
+sources:
+  - name: {{ source_system | dbt_yaml_name }}
+    schema: {{ schema_name | dbt_yaml_name }}
+    tables:
+{% for tbl in tables %}
+      - name: {{ tbl.name | dbt_yaml_name }}
+        identifier: {{ tbl.identifier | dbt_yaml_name }}
+        description: {{ tbl.description | dbt_yaml_value }}
+{% if tbl.columns %}
+        columns:
+{% for col in tbl.columns %}
+          - name: {{ col.name | dbt_yaml_name }}
+            data_type: {{ col.data_type | dbt_yaml_name }}
+{% endfor %}
+{% endif %}
+{% endfor %}

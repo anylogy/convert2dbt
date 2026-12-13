@@ -1,0 +1,53 @@
+# Informatica PowerCenter sample parameter file for tests/fixtures/informatica/
+# Binds all mapping variables ($$*) and session file parameters ($Param_*) across
+# the 7 Informatica XML fixtures using standard PowerCenter scope precedence.
+
+[Global]
+$$MAP_PP_END_YEAR=2026
+$$MAP_PP_NUM=25
+$$MAP_PP_YEAR_NUM=202625
+$$MAP_PP_END_DTE=2026-12-12
+$$MAP_SUBJECT=Prod: Batch Process Completed Successfully
+$$MAP_MESSAGE=Loaded synthetic fixture dataset cleanly
+
+[Conversion_From_Infa.WF:wf_m_employees_load]
+$$VAR100=ABCDE
+$$VAR200=200
+
+[Conversion_From_Infa.WF:wf_m_employees_load.ST:s_m_employees_load]
+$$VAR100=ABCDE
+$$VAR200=200
+
+[COMP_TIME.WF:wf_COMPTIME]
+$$MAP_PP_END_YEAR=2026
+$$MAP_PP_NUM=25
+$$MAP_PP_YEAR_NUM=202625
+$Param_COMPTIME_filename=comptime_u0287d01.csv
+
+[Pay_Calendar.WF:wf_Pay_Calendar]
+$$PP_END_YEAR=2026
+$$PP_NUM=25
+
+[Pseudossn.WF:wf_Pseudossn]
+$$MAP_PP_YEAR_NUM=202625
+$Param_PSEUDOSSN_file=pseudossn_file.csv
+$Param_PSEUDOSSN_Backup_file=pseudossn_file.csv
+
+[LES.WF:wf_LES]
+$$MAP_PP_END_YEAR=2026
+$$MAP_PP_NUM=25
+$$MAP_PP_YEAR_NUM=202625
+$$MAP_PP_END_DTE=2026-12-12
+$$WF_LES_INPUT_DIR=/data/infa/les/input
+$Param_LES_NIH_emp_detail=les_nih_emp_detail_202625.dat
+
+[CPM.WF:wf_CPM]
+$$MAP_PP_END_YEAR=2026
+$$MAP_PP_NUM=25
+$$MAP_PP_YEAR_NUM=202625
+$$MAP_SUBJECT=Prod: CPM Payroll Load 2026-25
+$$MAP_MESSAGE=CPM staging and payroll tables loaded
+$Param_CPM_Biweekly_MER_filename=cpm_biweekly_mer_202625.dat
+$Param_CPM_Department_of_Energy_filename=cpm_doe_202625.dat
+$Param_CPM_PAD_filename=cpm_pad_202625.dat
+$Param_CPM_Year_To_Date_filename=cpm_ytd_202625.dat

@@ -1,0 +1,10 @@
+# Runtime stack for the generated project: dbt, the adapters, Airflow with Cosmos, and the
+# python-oracledb driver for `reconcile --engine oracle`. The only source of these pins: CI and
+# the air-gapped site both install requirements-runtime.lock.txt, which is generated from this
+# file and this skill's uv.lock by scripts/lock_runtime_requirements.sh (keep both skills equal).
+apache-airflow==2.11.2
+astronomer-cosmos==1.16.0
+dbt-core==1.12.8
+dbt-duckdb==1.11.1
+dbt-oracle==1.12.0
+oracledb==26.2.0

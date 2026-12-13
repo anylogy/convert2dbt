@@ -1,0 +1,8 @@
+selectors:
+{% for sel in selectors %}
+  - name: {{ sel.name | dbt_yaml_name }}
+    description: {{ sel.description | dbt_yaml_value }}
+    definition:
+      method: {{ sel.definition.method | dbt_yaml_name }}
+      value: {{ sel.definition.value | dbt_yaml_name }}
+{% endfor %}

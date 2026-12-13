@@ -1,0 +1,5 @@
+interactions:
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 500
+      json: {error: {message: "upstream model unavailable", type: "server_error"}}

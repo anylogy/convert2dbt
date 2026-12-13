@@ -1,0 +1,41 @@
+workflow: {{ workflow_name | yaml_name }}
+folder: {{ folder_name | yaml_name }}
+recommended_runtime: apache_hop
+offload_pipelines:{% if not items %} []{% endif %}
+
+{% for item in items %}
+  - pipeline_name: {{ item.pipeline_name | yaml_name }}
+    pipeline_file: pipelines/{{ item.pipeline_name }}.hpl
+    mapping_name: {{ item.mapping_name | yaml_name }}
+    reason: {{ item.reason | yaml_value }}
+    sources:
+{% for src in item.sources %}
+      - name: {{ src.name | yaml_name }}
+        database_type: {{ src.database_type | yaml_value }}
+        flatfile_delimited: {{ src.flatfile_delimited | yaml_value }}
+        codepage: {{ src.codepage | yaml_value }}
+        columns_count: {{ src.columns_count | yaml_value }}
+{% endfor %}
+    targets:
+{% for tgt in item.targets %}
+      - name: {{ tgt.name | yaml_name }}
+        database_type: {{ tgt.database_type | yaml_value }}
+        flatfile_delimited: {{ tgt.flatfile_delimited | yaml_value }}
+        columns_count: {{ tgt.columns_count | yaml_value }}
+{% endfor %}
+{% endfor %}
+{% set command_tasks = command_tasks | default([]) %}
+command_tasks:{% if not command_tasks %} []{% endif %}
+
+{% for cmd in command_tasks %}
+  - instance_name: {{ cmd.instance_name | yaml_value }}
+    override_key: {{ cmd.override_key | yaml_value }}
+    status: {{ "reviewed" if cmd.replacement_command is not none else "pending_review" }}
+    legacy_commands:{% if not cmd.legacy_commands %} []{% endif %}
+
+{% for lc in cmd.legacy_commands %}
+      - name: {{ lc.name | yaml_value }}
+        command: {{ lc.command | yaml_value }}
+{% endfor %}
+    replacement_command: {{ cmd.replacement_command | yaml_value if cmd.replacement_command is not none else "null" }}
+{% endfor %}

@@ -1,0 +1,15 @@
+{
+  "fixture": "wf_m_employees_load.XML",
+  "workflow": "wf_m_employees_load",
+  "mapping": "m_employees_load",
+  "target_table": "dim_departments",
+  "source_inputs": ["employees.csv", "infa_fixtures.par"],
+  "sort_by": ["dept_name"],
+  "row_count": 3,
+  "columns": [
+    {"name": "dept_id", "duckdb_type": "VARCHAR"},
+    {"name": "dept_name", "duckdb_type": "VARCHAR"},
+    {"name": "cnt", "duckdb_type": "INTEGER"}
+  ],
+  "dynamic_columns": {}
+}

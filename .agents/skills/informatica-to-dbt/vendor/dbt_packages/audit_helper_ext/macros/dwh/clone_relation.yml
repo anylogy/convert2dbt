@@ -1,0 +1,24 @@
+macros:
+  - name: clone_relation
+    description: |
+      Clone data of a dbt model (`SC.X`) from a versioned source (`SC__YYYYMMDD.X`).
+
+      Useful when we want to `dbt run -s X` from its snapshot data.
+
+      This always creates the `TABLE` in the Target regardless to which object type in Source.
+
+      For example, given the `TABLE1` model:
+
+      - Source table info:
+          - Identifier = TABLE1
+          - Location = DB.SC__20240909.TABLE1
+
+      - dbt model config:
+          - Identifier = TABLE1
+          - Location = DB.SC.TABLE1
+
+      I want to clone the `TABLE1` model data from the source before running dbt:
+
+      ```shell
+      ✅ dbt run-operation clone_relation --args '{identifier: TABLE1}'
+      ```

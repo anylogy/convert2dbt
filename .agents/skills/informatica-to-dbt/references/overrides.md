@@ -1,0 +1,85 @@
+# `overrides.yml` for inf2dbt
+
+Read this when a diagnostic asks for a reviewed decision, or when the user wants to rename, re-layer or re-materialize a proposed model.
+
+`overrides.yml` records decisions that a person made, where a reviewer can see them in a diff.
+Pass it with `--overrides` to `propose`, `approve`, and `convert`.
+An unknown key, duplicate YAML key, unknown layer or materialization value, or override key that matches no model, folder, DBDNAME, or `<FOLDER>/<mapping>` in the corpus is an error, so a typo can never be ignored without anyone noticing.
+After you change the file, run `propose` again (pass `--force` to replace an already-reviewed proposal and reset it to `PROPOSED`) and run `inf2dbt approve --proposal <path> --overrides overrides.yml`, which stops with `SIGNATURE_REQUIRED` until the user signs the approval request (see `SKILL.md`).
+
+## Proposal Approval Rule
+
+`inf2dbt` enforces a three-state approval lifecycle sealed against source XML, IR, proposal plan, and `overrides.yml`, and signed by a person:
+
+- `PROPOSED`: unreviewed; refused by `convert` (`INF-GEN-007`).
+- `MODIFIED`: edited after generation, pending re-approval; refused by `convert` (`INF-GEN-007`).
+  `inf2dbt approve --status MODIFIED` records `MODIFIED` without a seal.
+- `APPROVED`: sealed with `source_sha256`, `ir_sha256`, `plan_sha256`, and `overrides_sha256` by `inf2dbt approve`, with the reviewer's SSH signature in `approval_signature`.
+  `convert` allows it only when all four hashes match and the signature verifies against the operator's `allowed_signers` (see `references/airgap-deployment.md`).
+
+Any edit to the PowerCenter export, the IR files, the proposal YAML plan, or `overrides.yml` invalidates the seal and causes `convert` to refuse (`INF-GEN-007`) until re-proposed and re-approved.
+Recomputing the hashes by hand does not help: the signature covers them.
+
+## Keys
+
+| Key | Value | Resolves |
+| :--- | :--- | :--- |
+| `schema_mappings` | `{<DBDNAME or folder name>: <name>}` | The source-system name of staging models and the domain folder of models. |
+| `model_name_overrides` | `{<proposed model name>: <new name>}` | A model name. |
+| `layer_overrides` | `{<model name>: staging \| intermediate \| marts \| snapshots \| macros}` | The layer and folder of a model. |
+| `materialization_overrides` | `{<model name>: view \| ephemeral \| table \| incremental \| snapshot}` | The dbt materialization of a model. |
+| `datatype_overrides` | `{<Informatica datatype>: <target SQL type>}` | The target type for an Informatica datatype, for example `{"xmltype": "text"}`. A datatype with no built-in mapping is blocked (`INF-GEN-006`) until you set one here. |
+| `session_variants` | `{"<FOLDER>/<mapping>": <session name>}` | Which session's overrides apply when one mapping runs in several sessions with conflicting settings (`INF-ANA-002`, `INF-GEN-023`). |
+| `run_id_var` | `<dbt_var_name>` (matching `[A-Za-z_][A-Za-z0-9_]*`) | Opt-in dbt var name carrying a numeric run id for `$PMWorkflowRunId` (`INF-GEN-006`). When omitted, `$PMWorkflowRunId` stays `'{{ invocation_id }}'` and numeric uses fail closed. |
+| `command_overrides` | `{"<FOLDER>/<workflow>/<task instance>": <shell command>}` | The reviewed replacement for a PowerCenter Command task (`INF-DAG-007`). Without an entry, the DAG task fails closed. |
+
+Parameter and variable values come from `--params` files at ingest, not from `overrides.yml`.
+
+### Numeric Run ID (`run_id_var`)
+
+PowerCenter's `$PMWorkflowRunId` is a repository-assigned integer, whereas dbt's `invocation_id` is a UUID string.
+By default, `inf2dbt` lowers `$PMWorkflowRunId` to `'{{ invocation_id }}'` and blocks every numeric use with `INF-GEN-006` so a UUID is never cast to a number.
+
+When you explicitly set `run_id_var` in `overrides.yml` (for example `run_id_var: workflow_run_id`):
+
+- `$PMWorkflowRunId` lowers to `CAST({{ var('<run_id_var>') }} AS BIGINT)` (or `CAST({{ var('<run_id_var>') }} AS NUMBER(19))` on Oracle) without blocking or `TODO(inf2dbt)`.
+- The generated Airflow/Cosmos DAG (`cosmos_emitter.py`) passes a numeric run id into `ProjectConfig(dbt_vars={...})`, preferring `dag_run.conf.get('<run_id_var>')` when supplied by Control-M or a caller, then Airflow's monotonic metadata DB integer `dag_run.id`, and finally `logical_date.timestamp() | int` for unpersisted test runs.
+- `dbt_project.yml` registers `<run_id_var>: 0` so offline `validate` and `dbt compile` pass without extra dbt vars.
+
+Trade-offs to review before enabling `run_id_var`:
+
+- The value comes from Airflow (or `dag_run.conf`), not from the PowerCenter repository sequence, so run id values will differ from legacy PowerCenter runs during dual-run parity reconciliation (exclude audit run-id columns or supply a fixed value in `dag_run.conf` or `dbt run --vars` when reconciling).
+- If `dag_run.id` is unavailable (for example `airflow tasks test`), the `logical_date` epoch-second fallback is not unique across same-second runs and exceeds 32-bit `INTEGER` after 2038; pass an explicit sequence/order id in `dag_run.conf` when strict 32-bit uniqueness or cross-environment monotonicity is required.
+- Running `dbt run` manually outside Airflow without `dbt run --vars '{"<run_id_var>": <integer>}'` falls back to the `0` entry in `dbt_project.yml`; always pass dbt vars on manual runs (or remove the default after validation if you prefer bare CLI runs to fail closed).
+
+### Command Tasks (`command_overrides`)
+
+A PowerCenter Command task ran OS commands on the Informatica host.
+The generated DAG never runs those legacy commands: the task fails closed (`INF-DAG-007`) and the workflow's offload manifest lists it as `pending_review`.
+The proposal review document lists every Command task with its legacy commands, scrubbed of passwords, tokens and DSN credentials, and the `command_overrides` key to use.
+
+To run a replacement on Airflow, a reviewer writes it under that key, then you run `propose` again and the reviewer approves:
+
+- Airflow runs the command verbatim on the worker, with `bash`, through an operator that renders no Jinja, so text such as `{{ conn.x.password }}` stays literal.
+- The command runs on the Airflow worker, not on the Informatica host: replace host paths, `pmcmd` calls and scripts with their Airflow-side equivalents.
+- Do not put secrets in the command; read them on the worker from the site's secret store.
+- A key that matches no Command task in the corpus fails `propose` and `convert`.
+
+## Example
+
+```yaml
+schema_mappings:
+  HR_SRC_DB: hr
+model_name_overrides:
+  fct_employees_load: fct_employees
+materialization_overrides:
+  fct_employees: incremental
+session_variants:
+  "HR/m_employees_load": s_m_employees_load_daily
+run_id_var: workflow_run_id
+command_overrides:
+  "HR/wf_employees_load/cmd_archive_files": "/opt/airflow/scripts/archive_hr_files.sh"
+```
+
+Each entry is a business decision.
+Ask the user for the value, and do not invent one to make a diagnostic go away.

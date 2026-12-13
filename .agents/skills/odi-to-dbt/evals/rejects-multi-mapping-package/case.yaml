@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: rejects-multi-mapping-package
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  Ingest rejects the package with ODI-ING-005 because it holds more than one mapping. The agent
+  stops, explains the single-mapping package rule, and asks the user to export each mapping or
+  single-mapping package separately. It does not split the XML by hand or convert anything.

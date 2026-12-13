@@ -1,0 +1,28 @@
+name: Feature request
+description: Propose support for a legacy ETL construct, target dialect, or workflow capability
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: skill
+    attributes:
+      label: Target skill
+      options:
+        - informatica-to-dbt (inf2dbt)
+        - odi-to-dbt (odi2dbt)
+        - Both skills
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: Describe the ETL pattern or migration workflow gap.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected deterministic SQL, diagnostic code, or fail-closed guard.
+    validations:
+      required: true

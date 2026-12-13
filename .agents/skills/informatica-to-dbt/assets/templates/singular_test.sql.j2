@@ -1,0 +1,19 @@
+{{ "{{" }} config(tags={{ tags | tojson }}) {{ "}}" }}
+{% if comment %}
+{{ comment | sql_comment_lines }}
+{% endif %}
+
+{% if ctes %}
+with
+{% for cte in ctes %}
+{% if cte.comment %}
+{{ cte.comment | sql_comment_lines }}
+{% endif %}
+{{ cte.name }} as (
+{{ cte.sql | sql_indent }}
+){{ "," if not loop.last else "" }}
+
+{% endfor %}
+{% endif %}
+select *
+from {{ final_from }}

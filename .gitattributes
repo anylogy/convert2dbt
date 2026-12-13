@@ -1,0 +1,4 @@
+# Exclude repository test fixtures and skill test/eval harnesses from release archives.
+/tests/ export-ignore
+.agents/skills/*/tests/ export-ignore
+.agents/skills/*/evals/ export-ignore

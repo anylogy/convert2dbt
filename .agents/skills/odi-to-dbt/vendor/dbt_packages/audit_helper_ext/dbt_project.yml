@@ -1,0 +1,63 @@
+name: audit_helper_ext
+require-dbt-version: [">=1.7.0", "<3.0.0"]
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+dispatch:
+  - macro_namespace: audit_helper
+    search_order:
+      - audit_helper_ext
+      - audit_helper
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+  - "logs"
+
+vars:
+  # audit_helper__dbt_host_url: cloud.getdbt.com
+  # audit_helper__database: audit_helper
+  # audit_helper__schema: log
+  # audit_helper__date_of_process: 2024-09-09 # default to UTC now if not specified
+  # audit_helper__allowed_date_of_processes: ['2024-09-09', '2024-09-10']
+  # audit_helper__source_database: ???
+  # audit_helper__source_schema: ???
+  # audit_helper__old_identifier_naming_convention:
+  #   pattern: '^(.*)$'
+  #   replacement: 'dim_\1' # dbt=customers vs old=dim_customers
+  # audit_helper__print_table_enabled: yes
+  # audit_helper__audit_query_pre_hooks: [] # list of SQL queries to execute before each audit query
+  # audit_helper__audit_query_pre_hooks: # PostgreSQL: disable parallel execution to improve match rate
+  #   - 'SET max_parallel_workers_per_gather = 0'
+  # audit_helper__audit_query_statement_separator: ';' # statement separator for pre-hooks (use 'GO' for SQL Server)
+  # audit_helper__store_comparison_data: false        # enable row-level detail persistence (default: false)
+  # audit_helper__store_matched_rows: false            # also persist matched rows in detail tables (default: false)
+  # audit_helper__store_comparison_data_limit: none    # max rows to persist per detail table (default: none = no limit)
+  # Project-wide default filter macro names, overridable per model via config(meta={...}):
+  # audit_helper__source_filter: <macro name e.g. orders_before_cutoff_expr> # macro name bounding the source (A) side (default: none)
+  # audit_helper__dbt_filter: <macro name e.g. dbt_active_only_expr>       # macro name bounding the dbt (B) side (default: none)
+  # Schema checks emitted by print_validation_result_status (and consumed by validation_log_report).
+  # Default enables 2 checks; override by listing a subset of suffixes (the part after "schema__").
+  audit_helper__schema_validation_checks:
+    - mismatch_data_type
+    - in_a_only
+    # - mismatch_ordinal_position
+    # - mismatch_character_maximum_length
+    # - mismatch_numeric_precision
+    # - mismatch_numeric_scale
+    # - mismatch_is_nullable
+  # audit_helper__validation_result_filters: # used for reporting in-terminal
+  #   - name: count__mismatch
+  #     description: Row counts do not match between A and B
+  #     macro: filter_count_validation_mismatch
+  #     validation_type: count
+  #     failed_calc:
+  #       column: TOTAL_RECORDS
+  #   - name: full__in_a_not_b
+  #     description: Rows exist in A but missing in B
+  #     macro: filter_full_validation_in_a_not_b
+  #     validation_type: full
+  #     failed_calc:
+  #       agg: sum
+  #       column: COUNT

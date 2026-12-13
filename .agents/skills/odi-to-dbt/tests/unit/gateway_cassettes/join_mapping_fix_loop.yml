@@ -1,0 +1,19 @@
+interactions:
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 200
+      reply_files:
+        models/marts/copy_of_first_folder/ogg_deployment_profile.sql: |
+          {{ config(materialized="table") }}
+          select
+              cast(no_such_function(ogg_deployment_history__i_deployment_history) as decimal(19, 0)) as I_DEPLOYMENT_PROFILE
+          from {{ ref('int_copy_of_first_folder__new_mapping') }}
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 200
+      reply_files:
+        models/marts/copy_of_first_folder/ogg_deployment_profile.sql: |
+          {{ config(materialized="table") }}
+          select
+              cast(ogg_deployment_history__i_deployment_history as decimal(19, 0)) as I_DEPLOYMENT_PROFILE
+          from {{ ref('int_copy_of_first_folder__new_mapping') }}

@@ -1,0 +1,272 @@
+import hashlib
+import json
+from datetime import datetime
+from pathlib import Path
+{% if uses_pendulum %}
+
+import pendulum
+{% endif %}
+
+from airflow import DAG
+from airflow.exceptions import AirflowFailException, AirflowSkipException
+from airflow.operators.bash import BashOperator
+from airflow.operators.empty import EmptyOperator
+from airflow.operators.python import PythonOperator
+{% if has_file_sensor %}
+from airflow.sensors.filesystem import FileSensor
+{% endif %}
+{% if has_shared_reads %}
+from airflow.sensors.python import PythonSensor
+{% endif %}
+from airflow.utils.trigger_rule import TriggerRule
+from cosmos import (
+    DbtTaskGroup,
+    ExecutionConfig,
+    ExecutionMode,
+    LoadMode,
+    ProfileConfig,
+    ProjectConfig,
+    RenderConfig,
+)
+
+DAG_ID = {{ dag_id | py_str }}
+DBT_PROJECT_PATH = Path({{ dbt_project_path | py_str }})
+DBT_EXECUTABLE_PATH = {{ dbt_executable_path | py_str }}
+
+TRIGGER_MODEL = {{ trigger_model | py_str }}
+LEGACY_SCHEDULE = {{ legacy_schedule | py_str }}
+DAG_DOC_MD = {{ dag_doc_md | py_str }}
+{% include "dag_manifest_slices.py.j2" %}
+{% if has_offload %}
+
+HOP_PROJECT_DIR_VARIABLE = {{ hop_project_dir_variable | py_str }}
+HOP_PROJECT_DIR_DEFAULT = {{ hop_project_dir | py_str }}
+HOP_RUN_SCRIPT_VARIABLE = {{ hop_run_script_variable | py_str }}
+HOP_RUN_SCRIPT_DEFAULT = {{ hop_run_script | py_str }}
+HOP_RUN_CONFIG_VARIABLE = {{ hop_run_config_variable | py_str }}
+HOP_RUN_CONFIG_DEFAULT = {{ hop_run_config | py_str }}
+
+
+def _airflow_variable(name, default):
+    return "{% raw %}{{{% endraw %} var.value.get('" + name + "', '" + default + "') {% raw %}}}{% endraw %}"
+
+
+def _hop_command(pipeline_file):
+    return "\n".join(
+        [
+            "set -euo pipefail",
+            'HOP_PROJECT_DIR="'
+            + _airflow_variable(HOP_PROJECT_DIR_VARIABLE, HOP_PROJECT_DIR_DEFAULT)
+            + '"',
+            'HOP_RUN="' + _airflow_variable(HOP_RUN_SCRIPT_VARIABLE, HOP_RUN_SCRIPT_DEFAULT) + '"',
+            'HOP_RUN_CONFIG="'
+            + _airflow_variable(HOP_RUN_CONFIG_VARIABLE, HOP_RUN_CONFIG_DEFAULT)
+            + '"',
+            'case "$HOP_PROJECT_DIR" in /*) ;; *) echo "'
+            + HOP_PROJECT_DIR_VARIABLE
+            + ' must be an absolute path: $HOP_PROJECT_DIR" >&2; exit 1;; esac',
+            'PIPELINE="$HOP_PROJECT_DIR/' + pipeline_file + '"',
+            'test -f "$PIPELINE" || { echo "Hop pipeline not found: $PIPELINE" >&2; exit 1; }',
+            '"$HOP_RUN" --file="$PIPELINE" --runconfig="$HOP_RUN_CONFIG"',
+        ]
+    )
+
+{% endif %}
+{% if has_command %}
+
+
+class _ReviewedCommandOperator(BashOperator):
+    template_fields = ()
+    template_ext = ()
+{% endif %}
+
+PROFILE_CONFIG = ProfileConfig(
+    profile_name={{ profile_name | py_str }},
+    target_name={{ target_name | py_str }},
+    profiles_yml_filepath=Path({{ profiles_yml_path | py_str }}),
+)
+
+EXECUTION_CONFIG = ExecutionConfig(
+    execution_mode=ExecutionMode.LOCAL,
+    dbt_executable_path=DBT_EXECUTABLE_PATH,
+)
+
+INSTANCE_TASK_REFS = {{ instance_refs_literal }}
+FAIL_PARENT_EXEMPT = {{ fail_parent_exempt_literal }}
+FAIL_PARENT_IF_DID_NOT_RUN = {{ fail_parent_did_not_run_literal }}
+
+
+def _instance_status(dag_run, instance):
+    ref = INSTANCE_TASK_REFS[instance]
+    task_id = ref["task_id"]
+    states = [
+        ti.state
+        for ti in dag_run.get_task_instances()
+        if ti.task_id == task_id or (ref["is_group"] and ti.task_id.startswith(task_id + "."))
+    ]
+    if any(state == "failed" for state in states):
+        return "FAILED"
+    if all(state == "success" for state in states):
+        return "SUCCEEDED"
+    return "NOTRUN"
+
+
+def _evaluate_link_gate(target, and_mode, links, **context):
+    dag_run = context["dag_run"]
+    results = []
+    for link in links:
+        if link["from"] is not None and _instance_status(dag_run, link["from"]) == "NOTRUN":
+            results.append(False)  # a task that did not run fires no outgoing link
+            continue
+        if not link["dnf"]:
+            results.append(True)
+            continue
+        results.append(
+            any(
+                all(
+                    (_instance_status(dag_run, atom["instance"]) == atom["status"])
+                    != atom["negate"]
+                    for atom in clause
+                )
+                for clause in link["dnf"]
+            )
+        )
+    if not (all(results) if and_mode else any(results)):
+        raise AirflowSkipException(f"WORKFLOWLINK conditions into {target} are false.")
+
+
+def _fail_closed(message, **_context):
+    raise AirflowFailException(message)
+
+
+def _enforce_fail_parent(**context):
+    dag_run = context["dag_run"]
+    own_id = context["task_instance"].task_id
+    failed = []
+    for ti in dag_run.get_task_instances():
+        if ti.state != "failed" or ti.task_id == own_id:
+            continue
+        if any(ti.task_id == e or ti.task_id.startswith(e + ".") for e in FAIL_PARENT_EXEMPT):
+            continue
+        failed.append(ti.task_id)
+    not_run = [i for i in FAIL_PARENT_IF_DID_NOT_RUN if _instance_status(dag_run, i) == "NOTRUN"]
+    if failed or not_run:
+        raise AirflowFailException(
+            f"Informatica fail-parent semantics: failed={failed} did_not_run={not_run}"
+        )
+
+
+with DAG(
+    dag_id=DAG_ID,
+{% if start_date_tz %}
+    start_date=pendulum.datetime({{ start_date | map("py_literal") | join(", ") }}, tz={{ start_date_tz | py_str }}),
+{% else %}
+    start_date=datetime({{ start_date | map("py_literal") | join(", ") }}),
+{% endif %}
+{% if trigger_model == "external_scheduler" %}
+    schedule=None,
+{% else %}
+    schedule={{ schedule | py_literal }},
+{% endif %}
+    catchup=False,
+    max_active_runs={{ max_active_runs | py_literal }},
+    doc_md=DAG_DOC_MD,
+{% if dag_params %}
+    params={{ dag_params | py_literal }},
+{% endif %}
+    tags={{ tags | py_literal }},
+) as {{ dag_var_name }}:
+{% if guard_var %}
+    {{ guard_var }} = PythonOperator(
+        task_id={{ guard_var | py_str }},
+        python_callable=_fail_closed,
+        op_kwargs={"message": {{ guard_message_literal }}},
+    )
+{% endif %}
+{% for task in tasks %}
+{% if task.kind == "dbt_group" %}
+    # dbt models of {{ task.mapping_name | default("this workflow") | hash_comment }}
+    {{ task.var_name }} = DbtTaskGroup(
+        group_id={{ task.task_id | py_str }},
+        project_config=ProjectConfig(
+            dbt_project_path=DBT_PROJECT_PATH,
+            manifest_path=_dbt_manifest_slice({{ task.task_id | py_str }}),
+{% if dbt_vars %}
+            dbt_vars={{ dbt_vars | py_literal }},
+{% endif %}
+        ),
+        profile_config=PROFILE_CONFIG,
+        execution_config=EXECUTION_CONFIG,
+        render_config=RenderConfig(
+            load_method=LoadMode.DBT_MANIFEST,
+        ),
+    )
+{% elif task.kind == "staging_gate" %}
+    {{ task.var_name }} = PythonSensor(
+        task_id={{ task.task_id | py_str }},
+        python_callable=_shared_staging_built,
+        mode="reschedule",
+        poke_interval=60,
+        timeout=SHARED_STAGING_TIMEOUT_SECONDS,
+    )
+{% elif task.kind == "offload" %}
+    {{ task.var_name }} = BashOperator(  # OFFLOAD_ETL: {{ task.mapping_name | hash_comment }}
+        task_id={{ task.task_id | py_str }},
+        bash_command=_hop_command({{ task.pipeline_file_literal }}),
+    )
+{% elif task.kind == "command" %}
+    # Reviewed replacement (overrides.yml command_overrides) for Command task {{ task.var_name | hash_comment }}
+    {{ task.var_name }} = _ReviewedCommandOperator(
+        task_id={{ task.task_id | py_str }},
+        bash_command={{ task.bash_literal }},
+    )
+{% elif task.kind == "file_sensor" %}
+    {{ task.var_name }} = FileSensor(
+        task_id={{ task.task_id | py_str }},
+        filepath={{ task.filepath_literal }},
+    )
+{% elif task.kind == "fail_closed" %}
+    {{ task.var_name }} = PythonOperator(
+        task_id={{ task.task_id | py_str }},
+        python_callable=_fail_closed,
+        op_kwargs={"message": {{ task.message_literal }}},
+    )
+{% else %}
+    {{ task.var_name }} = EmptyOperator(
+        task_id={{ task.task_id | py_str }},  # Informatica {{ task.task_type | hash_comment }}: {{ task.original_name | hash_comment }}
+    )
+{% endif %}
+{% endfor %}
+{% for gate in gates %}
+{% if gate.kind == "status" %}
+    {{ gate.var_name }} = PythonOperator(
+        task_id={{ gate.task_id | py_str }},
+        python_callable=_evaluate_link_gate,
+        op_kwargs={
+            "target": {{ gate.target_literal }},
+            "and_mode": {{ gate.and_mode }},
+            "links": {{ gate.links_literal }},
+        },
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+{% else %}
+    {{ gate.var_name }} = PythonOperator(
+        task_id={{ gate.task_id | py_str }},
+        python_callable=_fail_closed,
+        op_kwargs={"message": {{ gate.message_literal }}},
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+{% endif %}
+{% endfor %}
+    {{ watcher_var }} = PythonOperator(
+        task_id={{ watcher_var | py_str }},
+        python_callable=_enforce_fail_parent,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
+{% for src, dst in edges %}
+    {{ src }} >> {{ dst }}
+{% endfor %}
+{% for leaf in leaves %}
+    {{ leaf }} >> {{ watcher_var }}
+{% endfor %}

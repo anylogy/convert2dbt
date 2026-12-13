@@ -1,0 +1,4 @@
+{{ provenance_header }}
+{{ '{{' }} config(materialized={{ materialization | default('ephemeral') | jinja_str }}) {{ '}}' }}
+
+{{ body_sql }}

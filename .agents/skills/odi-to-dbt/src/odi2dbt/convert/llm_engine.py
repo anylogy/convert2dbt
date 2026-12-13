@@ -1,0 +1,808 @@
+"""Air-gapped OpenAI-compatible LLM hybrid conversion and bounded auto-fix engine.
+
+Trust model: the LLM is untrusted. Its reply may only replace the SQL of files the
+deterministic draft already produced (sql_model / snapshot kinds). A reply is rejected as a
+whole (ODI-SEC-004, status PARTIAL, previous files kept) when it adds a path, edits YAML or
+macros, refs a model or source the draft does not use, changes the final column list, or uses
+a side-effect construct. The provenance header of the draft is re-applied to accepted files.
+
+Egress: the endpoint passes the zero-egress allowlist; literals are redacted by default and a
+request is never sent while validated PII shapes remain in the payload (ODI-SEC-002).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import ssl
+import tempfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any
+from urllib.parse import urlparse
+
+import openai
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import ParseError, TokenError
+
+from odi2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir
+from odi2dbt.convert.blocking import todo_codes
+from odi2dbt.convert.dbt_emitter import escaped_jinja_diagnostics
+from odi2dbt.convert.deterministic import DeterministicOdiEngine
+from odi2dbt.convert.egress_guard import (
+    EgressBlockedError,
+    check_prompt_for_leaks,
+    redact_url,
+    sanitize_diagnostic_text,
+    validate_egress_url,
+)
+from odi2dbt.convert.engine import ConversionResult, GeneratedFile
+from odi2dbt.convert.expr_translator import TODO_MARKER
+from odi2dbt.core.redaction import OPERATOR_ALLOW_UNREDACTED_ENV, operator_allows
+from odi2dbt.core.strict_yaml import load_yaml_strict
+from odi2dbt.models.config import ProjectConfig
+from odi2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
+from odi2dbt.models.ir import MappingIR
+from odi2dbt.models.proposal import HierarchyProposal
+from odi2dbt.validate.jinja_allowlist import find_forbidden_constructs
+from odi2dbt.validate.static_validator import validate_dbt_project_static
+
+_LEADING_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
+LLM_EDITABLE_KINDS = frozenset({"sql_model", "snapshot"})
+SQL_FIXABLE_CODES = frozenset(
+    {
+        "ODI-PRS-001",
+        "ODI-PRS-002",
+        "ODI-PRS-003",
+        "ODI-GEN-007",
+        "ODI-VAL-001",
+        "ODI-VAL-002",
+        "ODI-VAL-003",
+        "ODI-VAL-004",
+        "ODI-VAL-007",
+    }
+)
+
+
+def has_llm_fixable_todo(content: str) -> bool:
+    """True when `content` has a TODO(odi2dbt) marker an LLM SQL fix may resolve.
+
+    Markers of structural blockers (load strategy, keys, CDC, SCD: codes outside
+    SQL_FIXABLE_CODES) need a person's decision; a marker without a code counts as fixable.
+    """
+    if TODO_MARKER not in content:
+        return False
+    codes = todo_codes(content)
+    return not codes or bool(codes & SQL_FIXABLE_CODES)
+
+
+def has_sql_fixable_blocker(result: ConversionResult) -> bool:
+    """True when a deterministic draft carries SQL blockers or TODO markers the LLM can fix."""
+    if any(
+        d.severity == ErrorSeverity.ERROR and d.code in SQL_FIXABLE_CODES
+        for d in result.diagnostics
+    ):
+        return True
+    return any(
+        has_llm_fixable_todo(f.content) for f in result.files if f.file_kind in LLM_EDITABLE_KINDS
+    )
+
+
+def _validate_accepted_files(
+    files: list[GeneratedFile],
+    mapping_ir: MappingIR,
+    config: ProjectConfig,
+) -> list[ConversionDiagnostic]:
+    """Run static + Schema-Freeze validation (without warehouse EXPLAIN) on accepted files."""
+    with tempfile.TemporaryDirectory(prefix="odi2dbt_llm_chk_") as tmp:
+        root = Path(tmp).resolve()
+        own_paths: set[Path] = set()
+        for f in files:
+            target = (root / Path(f.relative_path)).resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f.content, encoding="utf-8")
+            if f.file_kind in LLM_EDITABLE_KINDS:
+                own_paths.add(target)
+        rep = validate_dbt_project_static(
+            root,
+            target_dialect=config.target_dialect,
+            mappings=[mapping_ir],
+            schema_freeze=config.schema_freeze,
+            model_name_overrides=dict(config.overrides.model_name_overrides),
+            explain=False,
+            packages_mode=config.packages_mode,
+        )
+        errors: list[ConversionDiagnostic] = []
+        for d in rep.diagnostics:
+            if d.severity != ErrorSeverity.ERROR:
+                continue
+            if d.target_path is None:
+                if d.fixable_by_regeneration and d.source_artifact == mapping_ir.artifact_id:
+                    errors.append(d)
+                continue
+            p = Path(d.target_path)
+            if (p if p.is_absolute() else root / p).resolve() in own_paths:
+                errors.append(d)
+        return errors
+_HEADER_PREFIXES = ("-- Generated by odi2dbt", "-- Source:", "-- Content-SHA256:")
+_UNTRUSTED_OPEN = "<untrusted_data>"
+_UNTRUSTED_CLOSE = "</untrusted_data>"
+
+_FORBIDDEN_LLM_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("{% call statement", re.compile(r"\{%-?\s*call\b", re.IGNORECASE)),
+    ("statement(", re.compile(r"\bstatement\s*\(")),
+    ("run_query", re.compile(r"\brun_query\b")),
+    ("{% do", re.compile(r"\{%-?\s*do\b")),
+    ("adapter.", re.compile(r"\badapter\s*\.")),
+    ("pre_hook/post_hook", re.compile(r"\b(?:pre|post)[_-]hook\b", re.IGNORECASE)),
+    ("on-run", re.compile(r"\bon[_-]run[_-](?:start|end)\b", re.IGNORECASE)),
+    ("{% macro", re.compile(r"\{%-?\s*(?:macro|materialization)\b")),
+    ("env_var(", re.compile(r"\benv_var\s*\(")),
+    ("modules.", re.compile(r"\bmodules\s*\.")),
+    ("sql_header", re.compile(r"\b(?:set_)?sql_header\b")),
+    ("DDL/DML", re.compile(
+        r"\b(?:drop|truncate|alter|grant|revoke|create)\s+(?:table|schema|view|database|user|role|index)\b"
+        r"|\bdelete\s+from\b|\binsert\s+into\b|\bmerge\s+into\b|\bupdate\s+\w+\s+set\b",
+        re.IGNORECASE,
+    )),
+]
+_REF_CALL_RE = re.compile(r"\bref\s*\(")
+_REF_LITERAL_RE = re.compile(r"\bref\s*\(\s*(?:['\"]([^'\"]+)['\"]\s*,\s*)?['\"]([^'\"]+)['\"]\s*\)")
+_SOURCE_CALL_RE = re.compile(r"\bsource\s*\(")
+_SOURCE_LITERAL_RE = re.compile(r"\bsource\s*\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)")
+
+
+def _resolve_prompts_dir() -> Path:
+    src_candidate = Path(__file__).resolve().parents[3] / "assets" / "prompts"
+    if src_candidate.is_dir():
+        return src_candidate
+    wheel_candidate = Path(__file__).resolve().parents[1] / "_assets" / "prompts"
+    if wheel_candidate.is_dir():
+        return wheel_candidate
+    raise FileNotFoundError(
+        f"Prompts directory not found at '{src_candidate}' or '{wheel_candidate}'."
+    )
+
+
+def load_prompt_pack(name: str) -> dict[str, Any]:
+    path = _resolve_prompts_dir() / f"{name}.yml"
+    return load_yaml_strict(path) or {}
+
+
+_UNTRUSTED_BLOCK_RE = re.compile(r'<untrusted_data name="[^"\n]*">\n(.*?)\n</untrusted_data>', re.DOTALL)
+
+
+def wrap_untrusted(label: str, payload: str) -> str:
+    """Wrap repository-derived payload in delimiters the system prompt marks as data."""
+    safe = payload.replace(_UNTRUSTED_OPEN[:-1], "<untrusted_data_").replace(
+        _UNTRUSTED_CLOSE[:-1], "<\\/untrusted_data"
+    )
+    return f'{_UNTRUSTED_OPEN[:-1]} name="{label}">\n{safe}\n{_UNTRUSTED_CLOSE}'
+
+
+def _extract_json_map(raw_text: str) -> dict[str, Any]:
+    """Parse the reply as one JSON object (fences allowed); values are not coerced."""
+    cleaned = _LEADING_CODE_FENCE_RE.sub("", (raw_text or "").strip()).strip()
+    if cleaned.endswith("```"):
+        cleaned = cleaned[:-3].strip()
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError("reply contains no JSON object") from None
+        data = json.loads(cleaned[start : end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("reply JSON must be an object mapping relative_path -> content")
+    return data
+
+
+def _header_lines(content: str) -> list[str]:
+    lines: list[str] = []
+    for line in content.splitlines():
+        if line.startswith(_HEADER_PREFIXES):
+            lines.append(line)
+            continue
+        break
+    return lines
+
+
+def _strip_header(content: str) -> str:
+    lines = content.splitlines()
+    idx = 0
+    while idx < len(lines) and (lines[idx].startswith(_HEADER_PREFIXES) or not lines[idx].strip()):
+        idx += 1
+    return "\n".join(lines[idx:])
+
+
+def _reapply_header(draft_content: str, new_content: str) -> str:
+    header = _header_lines(draft_content)
+    body = _strip_header(new_content)
+    if not header:
+        return body if body.endswith("\n") else body + "\n"
+    header = [
+        "-- Content-SHA256: __CONTENT_HASH_PLACEHOLDER__" if h.startswith("-- Content-SHA256:") else h
+        for h in header
+    ]
+    return "\n".join(header) + "\n" + body.rstrip("\n") + "\n"
+
+
+def _refs_and_sources(content: str) -> tuple[set[str], set[tuple[str, str]], bool]:
+    """Literal ref names, source pairs, and whether any ref/source call is non-literal."""
+    refs = {m.group(2) for m in _REF_LITERAL_RE.finditer(content)}
+    sources = {(m.group(1), m.group(2)) for m in _SOURCE_LITERAL_RE.finditer(content)}
+    dynamic = len(_REF_CALL_RE.findall(content)) != len(_REF_LITERAL_RE.findall(content)) or len(
+        _SOURCE_CALL_RE.findall(content)
+    ) != len(_SOURCE_LITERAL_RE.findall(content))
+    return refs, sources, dynamic
+
+
+def _final_columns(content: str, dialect: str) -> list[str] | None:
+    """Final projection names of a model (lower case, '*' kept), or None if not parseable."""
+    from odi2dbt.validate.dbt_jinja import DbtJinjaRenderer, DbtRenderError
+
+    try:
+        sql = DbtJinjaRenderer(target_type=dialect).render(content).sql
+        statements = [s for s in sqlglot.parse(sql, read=dialect) if s is not None]
+    except (DbtRenderError, ParseError, TokenError, ValueError):
+        return None
+    if len(statements) != 1 or not isinstance(statements[0], exp.Query):
+        return None
+    query = statements[0]
+    names: list[str] = []
+    for sel in query.selects:
+        if isinstance(sel, exp.Star) or (isinstance(sel, exp.Column) and isinstance(sel.this, exp.Star)):
+            names.append("*")
+        else:
+            names.append((sel.alias_or_name or "").lower())
+    return names
+
+
+def _dialect(config: ProjectConfig) -> str:
+    d = (config.target_dialect or "oracle").strip().lower()
+    return {"postgresql": "postgres", "sqlserver": "tsql"}.get(d, d)
+
+
+def _forbidden_in(content: str) -> list[str]:
+    """Side-effect SQL text, then any Jinja outside the allowlist (models and snapshots only)."""
+    found = [label for label, pat in _FORBIDDEN_LLM_PATTERNS if pat.search(content)]
+    return found + [label for label in find_forbidden_constructs(content) if label not in found]
+
+
+def review_llm_files(
+    *,
+    draft_files: list[GeneratedFile],
+    current_files: list[GeneratedFile],
+    patches: dict[str, Any],
+    restore: Any,
+    dialect: str,
+    artifact_id: str,
+) -> tuple[list[GeneratedFile] | None, list[ConversionDiagnostic]]:
+    """Validate an LLM reply; return (new files, []) or (None, rejection diagnostics)."""
+    draft_by_rel = {
+        PurePosixPath(Path(f.relative_path).as_posix()).as_posix(): f
+        for f in draft_files
+        if f.file_kind in LLM_EDITABLE_KINDS
+    }
+    allowed_refs: set[str] = set()
+    allowed_sources: set[tuple[str, str]] = set()
+    for f in draft_by_rel.values():
+        r, s, _dyn = _refs_and_sources(f.content)
+        allowed_refs |= r
+        allowed_sources |= s
+
+    reasons: list[tuple[str, str]] = []
+    accepted: dict[str, str] = {}
+    if not patches:
+        reasons.append(("-", "reply contains no files"))
+    for raw_rel, value in patches.items():
+        rel = str(raw_rel)
+        if not isinstance(value, str):
+            reasons.append((rel, f"value is {type(value).__name__}, not a string"))
+            continue
+        norm = PurePosixPath(rel.replace("\\", "/")).as_posix()
+        draft = draft_by_rel.get(norm)
+        if draft is None:
+            reasons.append((rel, "path was not produced by the deterministic draft as a model or snapshot"))
+            continue
+        content = restore(value)
+        bad = _forbidden_in(content)
+        if bad:
+            reasons.append((rel, f"forbidden construct(s) {bad}"))
+            continue
+        refs, sources, dynamic = _refs_and_sources(content)
+        if dynamic:
+            reasons.append((rel, "ref()/source() with a non-literal argument"))
+            continue
+        if refs - allowed_refs:
+            reasons.append((rel, f"ref() to model(s) not in the draft: {sorted(refs - allowed_refs)}"))
+            continue
+        if sources - allowed_sources:
+            reasons.append((rel, f"source() not in the draft: {sorted(sources - allowed_sources)}"))
+            continue
+        cand_cols = _final_columns(content, dialect)
+        if cand_cols is None:
+            reasons.append((rel, f"content does not render to one {dialect} SELECT statement"))
+            continue
+        draft_cols = _final_columns(draft.content, dialect)
+        if draft_cols is not None and draft_cols != cand_cols:
+            reasons.append((rel, f"final column list changed: draft {draft_cols}, reply {cand_cols}"))
+            continue
+        accepted[norm] = _reapply_header(draft.content, content)
+
+    if reasons:
+        return None, [
+            ConversionDiagnostic.from_code(
+                "ODI-SEC-004",
+                source_artifact=artifact_id,
+                target_path=None if rel == "-" else rel,
+                message=f"LLM reply rejected, previous files kept: '{rel}': {why}.",
+            )
+            for rel, why in reasons
+        ]
+
+    out: list[GeneratedFile] = []
+    for f in current_files:
+        key = PurePosixPath(Path(f.relative_path).as_posix()).as_posix()
+        if key in accepted:
+            out.append(GeneratedFile(relative_path=f.relative_path, content=accepted[key], file_kind=f.file_kind))
+        else:
+            out.append(f)
+    return out, []
+
+
+def _origin_key(url: str) -> tuple[str, str, int]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return scheme, host, port
+
+
+def _make_request_guard(
+    base_url: str,
+    *,
+    allowed_hosts: list[str] | None,
+    allow_external_egress: bool,
+    source_artifact: str,
+) -> Any:
+    expected_origin = _origin_key(base_url)
+
+    def _guard(request: Any) -> None:
+        url = str(request.url)
+        validate_egress_url(
+            url,
+            allowed_hosts=allowed_hosts,
+            allow_external_egress=allow_external_egress,
+            source_artifact=source_artifact,
+        )
+        if _origin_key(url) != expected_origin:
+            raise EgressBlockedError(
+                ConversionDiagnostic.from_code(
+                    "ODI-SEC-001",
+                    source_artifact=source_artifact,
+                    message=(
+                        f"Blocked LLM request to '{redact_url(url)}': origin differs from "
+                        f"configured endpoint '{redact_url(base_url)}'."
+                    ),
+                )
+            )
+
+    return _guard
+
+
+class HybridLlmEngine:
+    """Hybrid ConversionEngine calling an OpenAI-compatible LLM gateway."""
+
+    name = "hybrid-llm"
+
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        allowed_hosts: list[str] | None = None,
+        allow_external_egress: bool = False,
+        ca_bundle: str | None = None,
+        timeout: float | None = None,
+        redact_literals: bool = True,
+        client: Any | None = None,
+        reusable_mappings: Sequence[MappingIR] | Mapping[str, MappingIR] | None = None,
+    ) -> None:
+        self.base_url = base_url or os.environ.get("LLM_API_BASE_URL", "")
+        self.api_key = api_key or os.environ.get("LLM_API_KEY") or "llm-gateway-key"
+        self.model = model or os.environ.get("LLM_MODEL") or "qwen3-coder"
+        self.allowed_hosts = allowed_hosts or [
+            h.strip() for h in os.environ.get("LLM_ALLOWED_HOSTS", "").split(",") if h.strip()
+        ]
+        self.allow_external_egress = allow_external_egress
+        self.ca_bundle = (
+            ca_bundle
+            or os.environ.get("LLM_CA_BUNDLE")
+            or os.environ.get("REQUESTS_CA_BUNDLE")
+            or os.environ.get("SSL_CERT_FILE")
+        )
+        if timeout is None:
+            raw_to = os.environ.get("LLM_TIMEOUT_SECONDS")
+            try:
+                timeout = float(raw_to) if raw_to else 90.0
+            except ValueError:
+                timeout = 90.0
+        self.timeout = float(timeout)
+        self.redact_literals = redact_literals
+        self._injected_client = client
+        self._deterministic = DeterministicOdiEngine(reusable_mappings=reusable_mappings)
+        self._drafts: dict[str, ConversionResult] = {}
+
+    def _build_client(self, source_artifact: str) -> Any:
+        validated_url = validate_egress_url(
+            self.base_url,
+            allowed_hosts=self.allowed_hosts,
+            allow_external_egress=self.allow_external_egress,
+            source_artifact=source_artifact,
+        )
+        if self._injected_client is not None:
+            return self._injected_client
+        verify: ssl.SSLContext | bool = (
+            ssl.create_default_context(cafile=self.ca_bundle) if self.ca_bundle else True
+        )
+        http_client = openai.DefaultHttpxClient(
+            verify=verify,
+            timeout=self.timeout,
+            follow_redirects=False,
+            trust_env=False,
+            event_hooks={
+                "request": [
+                    _make_request_guard(
+                        validated_url,
+                        allowed_hosts=self.allowed_hosts,
+                        allow_external_egress=self.allow_external_egress,
+                        source_artifact=source_artifact,
+                    )
+                ]
+            },
+        )
+        return openai.OpenAI(
+            base_url=validated_url,
+            api_key=self.api_key,
+            timeout=self.timeout,
+            max_retries=0,
+            http_client=http_client,
+        )
+
+    def _policy_diags(self, artifact_id: str) -> list[ConversionDiagnostic]:
+        diags: list[ConversionDiagnostic] = []
+        if not self.redact_literals:
+            diags.append(ConversionDiagnostic.from_code("ODI-SEC-005", source_artifact=artifact_id))
+        if self.allow_external_egress:
+            diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-SEC-006",
+                    source_artifact=artifact_id,
+                    message=(
+                        "External LLM egress allowed by --allow-external-egress "
+                        f"(endpoint {redact_url(self.base_url)}); never use inside the air gap."
+                    ),
+                )
+            )
+        return diags
+
+    def _call_chat(
+        self,
+        *,
+        client: Any,
+        prompt_pack: dict[str, Any],
+        user_content: str,
+        source_artifact: str,
+    ) -> tuple[str | None, int, int, list[ConversionDiagnostic]]:
+        """Send one chat request. Returns (reply or None when blocked/failed, tokens, diags)."""
+        messages: list[dict[str, str]] = [{"role": "system", "content": prompt_pack["system_message"]}]
+        for ex in prompt_pack.get("few_shots") or []:
+            messages.append({"role": "user", "content": ex["user"]})
+            messages.append({"role": "assistant", "content": ex["assistant"]})
+        messages.append({"role": "user", "content": user_content})
+
+        if not self.redact_literals and not operator_allows(OPERATOR_ALLOW_UNREDACTED_ENV):
+            return None, 0, 0, [
+                ConversionDiagnostic.from_code(
+                    "ODI-SEC-002",
+                    source_artifact=source_artifact,
+                    message=(
+                        "Literal redaction is off, but the operator did not set "
+                        f"{OPERATOR_ALLOW_UNREDACTED_ENV}=1; no request was sent."
+                    ),
+                )
+            ]
+        leaks = check_prompt_for_leaks(
+            messages,
+            enforce_redaction=self.redact_literals,
+            source_artifact=source_artifact,
+            data_block_re=_UNTRUSTED_BLOCK_RE,
+        )
+        if leaks:
+            return None, 0, 0, leaks
+
+        try:
+            resp = client.chat.completions.create(model=self.model, messages=messages, temperature=0.0)
+            text = resp.choices[0].message.content or ""
+        except EgressBlockedError:
+            raise
+        except Exception as exc:
+            return None, 0, 0, [
+                ConversionDiagnostic.from_code(
+                    "ODI-SEC-007",
+                    source_artifact=source_artifact,
+                    message=f"LLM gateway request failed ({type(exc).__name__}); deterministic draft kept.",
+                )
+            ]
+        usage = getattr(resp, "usage", None)
+        p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+        c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+        return text, p_tok, c_tok, []
+
+    def _apply_reply(
+        self,
+        raw_reply: str,
+        *,
+        draft: ConversionResult,
+        current_files: list[GeneratedFile],
+        redactor: LiteralRedactor | None,
+        config: ProjectConfig,
+        artifact_id: str,
+    ) -> tuple[list[GeneratedFile], list[ConversionDiagnostic], bool]:
+        try:
+            patches = _extract_json_map(raw_reply)
+        except (ValueError, json.JSONDecodeError) as exc:
+            safe_exc = sanitize_diagnostic_text(str(exc))
+            return current_files, [
+                ConversionDiagnostic.from_code(
+                    "ODI-SEC-004",
+                    source_artifact=artifact_id,
+                    message=(
+                        f"LLM gateway reply is not a JSON object of files ({safe_exc}); "
+                        "previous files kept."
+                    ),
+                )
+            ], False
+        restore = redactor.restore_for_dbt if redactor else (lambda s: s)
+        files, diags = review_llm_files(
+            draft_files=draft.files,
+            current_files=current_files,
+            patches=patches,
+            restore=restore,
+            dialect=_dialect(config),
+            artifact_id=artifact_id,
+        )
+        if files is None:
+            return current_files, diags, False
+        return files, [], True
+
+    def _finalize_accepted_reply(
+        self,
+        *,
+        mapping_ir: MappingIR,
+        draft: ConversionResult,
+        files: list[GeneratedFile],
+        prior_diags: list[ConversionDiagnostic],
+        config: ProjectConfig,
+        prompt_tokens: int,
+        completion_tokens: int,
+    ) -> ConversionResult:
+        """Re-validate accepted LLM files and recover status/diagnostics when SQL blockers clear."""
+        seen = {(d.code, str(d.target_path)) for d in prior_diags}
+        new_sec = [
+            d
+            for d in escaped_jinja_diagnostics(files, source_artifact=mapping_ir.artifact_id)
+            if (d.code, str(d.target_path)) not in seen
+        ]
+        prior_diags = [*prior_diags, *new_sec]
+        non_sql_errors = [
+            d
+            for d in draft.diagnostics
+            if d.severity == ErrorSeverity.ERROR and d.code not in SQL_FIXABLE_CODES
+        ] + new_sec
+        still_has_todo = any(
+            TODO_MARKER in f.content for f in files if f.file_kind in LLM_EDITABLE_KINDS
+        )
+        static_errors = _validate_accepted_files(files, mapping_ir, config)
+        if still_has_todo or static_errors:
+            remaining = [d for d in prior_diags if d.code != "ODI-SEC-004"]
+            return ConversionResult(
+                artifact_id=mapping_ir.artifact_id,
+                status="PARTIAL",
+                engine_name=self.name,
+                files=files,
+                diagnostics=remaining,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                shared=dict(draft.shared),
+            )
+
+        cleared_codes = sorted(
+            {
+                d.code
+                for d in prior_diags
+                if d.severity == ErrorSeverity.ERROR and d.code in SQL_FIXABLE_CODES
+            }
+        )
+        remaining = [
+            d
+            for d in prior_diags
+            if not (
+                d.code == "ODI-SEC-004"
+                or (d.severity == ErrorSeverity.ERROR and d.code in SQL_FIXABLE_CODES)
+            )
+        ]
+        if cleared_codes:
+            remaining.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-GEN-007",
+                    source_artifact=mapping_ir.artifact_id,
+                    severity=ErrorSeverity.INFO,
+                    message=(
+                        "Hybrid LLM refinement resolved SQL blocker(s) "
+                        f"({', '.join(cleared_codes)}); static and schema-freeze checks passed."
+                    ),
+                )
+            )
+        return ConversionResult(
+            artifact_id=mapping_ir.artifact_id,
+            status="PARTIAL" if non_sql_errors else "CONVERTED",
+            engine_name=self.name,
+            files=files,
+            diagnostics=remaining,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            shared=dict(draft.shared),
+        )
+
+    def convert(
+        self,
+        mapping_ir: MappingIR,
+        proposal: HierarchyProposal,
+        config: ProjectConfig,
+        *,
+        deterministic_draft: ConversionResult | None = None,
+        reusable_mappings: Sequence[MappingIR] | Mapping[str, MappingIR] | None = None,
+    ) -> ConversionResult:
+        base = deterministic_draft or self._deterministic.convert(
+            mapping_ir, proposal, config, reusable_mappings=reusable_mappings
+        )
+        self._drafts[mapping_ir.artifact_id] = base
+        diags = list(base.diagnostics) + self._policy_diags(mapping_ir.artifact_id)
+
+        def _partial(extra: list[ConversionDiagnostic], p_tok: int = 0, c_tok: int = 0) -> ConversionResult:
+            return ConversionResult(
+                artifact_id=mapping_ir.artifact_id,
+                status="PARTIAL",
+                engine_name=self.name,
+                files=list(base.files),
+                diagnostics=diags + extra,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                shared=dict(base.shared),
+            )
+
+        redactor = LiteralRedactor() if self.redact_literals else None
+        chunked = chunk_mapping_ir(mapping_ir, max_input_tokens=config.max_input_tokens, redactor=redactor)
+        diags.extend(chunked.diagnostics)
+        if chunked.was_chunked:
+            return _partial([
+                ConversionDiagnostic.from_code(
+                    "ODI-SEC-007",
+                    source_artifact=mapping_ir.artifact_id,
+                    message=(
+                        f"IR (~{chunked.estimated_tokens} tokens) exceeds max_input_tokens="
+                        f"{config.max_input_tokens}; LLM request not sent, deterministic draft kept."
+                    ),
+                )
+            ])
+
+        client = self._build_client(mapping_ir.artifact_id)
+        pack = load_prompt_pack("convert_hybrid")
+        target_cols = {t.name: [a.name for a in t.attributes] for t in mapping_ir.target_components}
+        scaffold = {
+            Path(f.relative_path).as_posix(): (redactor.redact_text(f.content) if redactor else f.content)
+            for f in base.files
+            if f.file_kind in LLM_EDITABLE_KINDS
+        }
+        user_msg = pack["user_template"].format(
+            target_dialect=config.target_dialect,
+            target_columns=json.dumps(target_cols),
+            ir_json=wrap_untrusted("odi_mapping_ir", json.dumps(chunked.chunks[0])),
+            scaffold_json=wrap_untrusted("draft_files", json.dumps(scaffold)),
+        )
+        raw_reply, p_tok, c_tok, call_diags = self._call_chat(
+            client=client, prompt_pack=pack, user_content=user_msg, source_artifact=mapping_ir.artifact_id
+        )
+        if raw_reply is None:
+            return _partial(call_diags, p_tok, c_tok)
+        files, review_diags, ok = self._apply_reply(
+            raw_reply,
+            draft=base,
+            current_files=list(base.files),
+            redactor=redactor,
+            config=config,
+            artifact_id=mapping_ir.artifact_id,
+        )
+        if not ok:
+            return _partial(review_diags, p_tok, c_tok)
+        return self._finalize_accepted_reply(
+            mapping_ir=mapping_ir,
+            draft=base,
+            files=files,
+            prior_diags=diags,
+            config=config,
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+        )
+
+    def fix(
+        self,
+        mapping_ir: MappingIR,
+        previous_result: ConversionResult,
+        validation_errors: list[ConversionDiagnostic],
+        config: ProjectConfig,
+    ) -> ConversionResult:
+        draft = self._drafts.get(mapping_ir.artifact_id, previous_result)
+        diags = list(previous_result.diagnostics)
+
+        def _partial(extra: list[ConversionDiagnostic], p_tok: int = 0, c_tok: int = 0) -> ConversionResult:
+            return ConversionResult(
+                artifact_id=mapping_ir.artifact_id,
+                status="PARTIAL",
+                engine_name=self.name,
+                files=list(previous_result.files),
+                diagnostics=diags + extra,
+                prompt_tokens=previous_result.prompt_tokens + p_tok,
+                completion_tokens=previous_result.completion_tokens + c_tok,
+                shared=dict(draft.shared),
+            )
+
+        redactor = LiteralRedactor() if self.redact_literals else None
+        client = self._build_client(mapping_ir.artifact_id)
+        pack = load_prompt_pack("fix_dbt_errors")
+        target_cols = {t.name: [a.name for a in t.attributes] for t in mapping_ir.target_components}
+        cur_files = {
+            Path(f.relative_path).as_posix(): (redactor.redact_text(f.content) if redactor else f.content)
+            for f in previous_result.files
+            if f.file_kind in LLM_EDITABLE_KINDS
+        }
+        errors = [
+            redactor.redact_obj(e.to_row()) if redactor else e.to_row()
+            for e in validation_errors
+            if e.severity == ErrorSeverity.ERROR
+        ]
+        user_msg = pack["user_template"].format(
+            target_dialect=config.target_dialect,
+            target_columns=json.dumps(target_cols),
+            errors_json=wrap_untrusted("validation_errors", json.dumps(errors)),
+            files_json=wrap_untrusted("current_files", json.dumps(cur_files)),
+        )
+        raw_reply, p_tok, c_tok, call_diags = self._call_chat(
+            client=client, prompt_pack=pack, user_content=user_msg, source_artifact=mapping_ir.artifact_id
+        )
+        if raw_reply is None:
+            return _partial(call_diags, p_tok, c_tok)
+        files, review_diags, ok = self._apply_reply(
+            raw_reply,
+            draft=draft,
+            current_files=list(previous_result.files),
+            redactor=redactor,
+            config=config,
+            artifact_id=mapping_ir.artifact_id,
+        )
+        if not ok:
+            return _partial(review_diags, p_tok, c_tok)
+        return self._finalize_accepted_reply(
+            mapping_ir=mapping_ir,
+            draft=draft,
+            files=files,
+            prior_diags=diags,
+            config=config,
+            prompt_tokens=previous_result.prompt_tokens + p_tok,
+            completion_tokens=previous_result.completion_tokens + c_tok,
+        )

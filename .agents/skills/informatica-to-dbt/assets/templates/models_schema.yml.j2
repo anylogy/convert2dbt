@@ -1,0 +1,52 @@
+version: 2
+
+models:
+{% for model in models %}
+  - name: {{ model.name | dbt_yaml_name }}
+    description: {{ model.description | dbt_yaml_value }}
+{% if model.enforce_contract %}
+    config:
+      contract:
+        enforced: true
+{% endif %}
+{% if model.get("tests") %}
+    data_tests:
+{% for t in model.tests %}
+{% for name, args in t.items() %}
+      - {{ name | dbt_yaml_name }}:
+{% for k, v in args.items() %}
+          {{ k | dbt_yaml_name }}: {{ v | dbt_yaml_value }}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+{% endif %}
+{% if model.columns %}
+    columns:
+{% for col in model.columns %}
+      - name: {{ col.name | dbt_yaml_name }}
+        data_type: {{ col.data_type | dbt_yaml_name }}
+{% if col.tests %}
+        data_tests:
+{% for t in col.tests %}
+{% if t is mapping %}
+{% for name, args in t.items() %}
+          - {{ name | dbt_yaml_name }}:
+{% for k, v in args.items() %}
+{% if v is mapping %}
+              {{ k | dbt_yaml_name }}:
+{% for sk, sv in v.items() %}
+                {{ sk | dbt_yaml_name }}: {{ sv | dbt_yaml_value }}
+{% endfor %}
+{% else %}
+              {{ k | dbt_yaml_name }}: {{ v | dbt_yaml_value }}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% else %}
+          - {{ t | dbt_yaml_name }}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endfor %}

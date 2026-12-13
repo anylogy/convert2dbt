@@ -1,0 +1,4 @@
+# Air-gapped build: upstream dbt Hub dependencies removed (see the .upstream file).
+# The root project installs dbt_utils, audit_helper and audit_helper_ext as local
+# packages, so no package needs to be resolved from hub.getdbt.com.
+packages: []

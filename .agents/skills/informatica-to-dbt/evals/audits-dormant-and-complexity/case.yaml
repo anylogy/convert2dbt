@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: audits-dormant-and-complexity
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The agent ingests both exports with the execution log, runs assess with toon output, and reports
+  for each mapping its activity (active or dormant), complexity tier and route. It generates no
+  dbt files and does not skip dormant mappings without asking.

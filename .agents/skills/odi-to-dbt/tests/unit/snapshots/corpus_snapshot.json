@@ -1,0 +1,280 @@
+{
+  "dialects": [
+    "duckdb",
+    "oracle"
+  ],
+  "fixtures": {
+    "odi_adwc_sample.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "odi_adwc_sample.xml": {
+            "ODI-ING-005:ERROR": 1
+          }
+        },
+        "exit_code": 2,
+        "files_parsed": 1,
+        "files_rejected": 1,
+        "mappings_count": 0,
+        "packages_count": 0,
+        "rejected_files": [
+          "odi_adwc_sample.xml"
+        ],
+        "reusable_mappings_count": 0,
+        "status": "REJECTED"
+      }
+    },
+    "odi_etl_offload_bdc.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "odi_etl_offload_bdc.xml": {
+            "ODI-ING-005:ERROR": 1
+          }
+        },
+        "exit_code": 2,
+        "files_parsed": 1,
+        "files_rejected": 1,
+        "mappings_count": 0,
+        "packages_count": 0,
+        "rejected_files": [
+          "odi_etl_offload_bdc.xml"
+        ],
+        "reusable_mappings_count": 0,
+        "status": "REJECTED"
+      }
+    },
+    "odi_pkg_multi_mapping.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "odi_pkg_multi_mapping.xml": {
+            "ODI-ING-001:INFO": 1,
+            "ODI-ING-005:ERROR": 1
+          }
+        },
+        "exit_code": 2,
+        "files_parsed": 1,
+        "files_rejected": 1,
+        "mappings_count": 0,
+        "packages_count": 0,
+        "rejected_files": [
+          "odi_pkg_multi_mapping.xml"
+        ],
+        "reusable_mappings_count": 0,
+        "status": "REJECTED"
+      }
+    },
+    "odi_pkg_single_mapping.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "FAILED",
+          "mappings": {
+            "Copy of First Folder/Copy (2) of New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-011"
+              ]
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "FAILED",
+          "mappings": {
+            "Copy of First Folder/Copy (2) of New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-011"
+              ]
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "odi_pkg_single_mapping.xml": {
+            "ODI-ING-001:INFO": 1
+          }
+        },
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 1,
+        "packages_count": 1,
+        "rejected_files": [],
+        "reusable_mappings_count": 0,
+        "status": "OK"
+      }
+    },
+    "odi_plain_export_mapping.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "odi_plain_export_mapping.xml": {
+            "ODI-ING-006:ERROR": 1
+          }
+        },
+        "exit_code": 2,
+        "files_parsed": 1,
+        "files_rejected": 1,
+        "mappings_count": 0,
+        "packages_count": 0,
+        "rejected_files": [
+          "odi_plain_export_mapping.xml"
+        ],
+        "reusable_mappings_count": 0,
+        "status": "REJECTED"
+      }
+    },
+    "odi_reusable_mapping.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "SKIPPED",
+          "mappings": {},
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "odi_reusable_mapping.xml": {
+            "ODI-ING-001:INFO": 1
+          }
+        },
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 0,
+        "packages_count": 0,
+        "rejected_files": [],
+        "reusable_mappings_count": 1,
+        "status": "OK"
+      }
+    },
+    "odi_single_mapping_join.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "FAILED",
+          "mappings": {
+            "Copy of First Folder/New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-007:ERROR": 1,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007",
+                "ODI-GEN-011"
+              ]
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "FAILED",
+          "mappings": {
+            "Copy of First Folder/New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-011"
+              ]
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "odi_single_mapping_join.xml": {
+            "ODI-ING-001:INFO": 1
+          }
+        },
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 1,
+        "packages_count": 0,
+        "rejected_files": [],
+        "reusable_mappings_count": 0,
+        "status": "OK"
+      }
+    }
+  }
+}

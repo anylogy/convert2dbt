@@ -1,0 +1,64 @@
+
+DBT_MANIFEST_DIR = DBT_PROJECT_PATH / "target" / "dag_manifests"
+DBT_MANIFEST_SLICES = {{ manifest_slices | py_literal }}
+{% if has_shared_reads %}
+SHARED_STAGING_DAG_ID = {{ shared_staging_dag_id | py_str }}
+SHARED_STAGING_VARIABLE = {{ shared_staging_variable | py_str }}
+SHARED_STAGING_TIMEOUT_SECONDS = {{ shared_staging_timeout_seconds | py_literal }}
+{% endif %}
+_SHARED_STAGING_READS: dict[str, str] = {}
+
+
+def _slice_seal_ok(data: dict) -> bool:
+    meta = data["dag_slice"]
+    claimed = meta.get("content_sha256")
+    meta["content_sha256"] = ""
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    meta["content_sha256"] = claimed
+    return bool(claimed) and hashlib.sha256(canonical.encode("utf-8")).hexdigest() == claimed
+
+
+def _dbt_manifest_slice(group_id: str) -> Path:
+    digest = hashlib.sha256(f"{DAG_ID}\n{group_id}".encode()).hexdigest()[:16]
+    path = DBT_MANIFEST_DIR / f"{DAG_ID[:100]}.{group_id[:60]}.{digest}.json"
+    rerun = "run `{{ tool }} dag-manifests` after `dbt parse` and deploy target/dag_manifests"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        meta = data["dag_slice"]
+        sealed = _slice_seal_ok(data)
+        blocked = meta.get("blocked")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RuntimeError(f"{DAG_ID}: no dbt manifest slice for group {group_id}: {rerun}") from exc
+    if not sealed:
+        raise RuntimeError(f"{DAG_ID}: the slice of group {group_id} was edited after it was written: {rerun}")
+    if blocked:
+        raise RuntimeError(f"{DAG_ID}: group {group_id} is blocked: " + "; ".join(blocked))
+    declared = DBT_MANIFEST_SLICES[group_id]
+    if meta.get("models") != sorted(declared["models"]) or sorted(meta.get("reads") or {}) != sorted(
+        declared["reads"]
+    ):
+        raise RuntimeError(f"{DAG_ID}: the slice of group {group_id} is for another DAG version: {rerun}")
+    for rel, expected in sorted((meta.get("files") or {}).items()):
+        try:
+            actual = hashlib.sha256((DBT_PROJECT_PATH / rel).read_bytes()).hexdigest()
+        except OSError:
+            actual = None
+        if actual != expected:
+            raise RuntimeError(f"{DAG_ID}: {rel} changed after the slice was written: {rerun}")
+    _SHARED_STAGING_READS.update(meta["reads"])
+    return path
+{% if has_shared_reads %}
+
+
+def _shared_staging_built(**_context: object) -> bool:
+    from airflow.models import Variable
+
+    recorded = Variable.get(SHARED_STAGING_VARIABLE, default_var={}, deserialize_json=True)
+    if not isinstance(recorded, dict):
+        recorded = {}
+    waiting = sorted(v for v, version in _SHARED_STAGING_READS.items() if recorded.get(v) != version)
+    if waiting:
+        print(f"Waiting for DAG {SHARED_STAGING_DAG_ID} to build: {', '.join(waiting)}")
+        return False
+    return True
+{% endif %}

@@ -1,0 +1,1034 @@
+{
+  "dialects": [
+    "duckdb",
+    "oracle"
+  ],
+  "fixtures": {
+    "hhs_comptime.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "PASS",
+          "mappings": {
+            "COMP_TIME/m_COMPTIME_Load_COMP_TIME_DAILY_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 1,
+                "INF-GEN-004:WARNING": 1
+              },
+              "status": "CONVERTED"
+            }
+          },
+          "offload_tasks": [
+            "COMP_TIME/m_COMPTIME_Build_Message_Counters",
+            "COMP_TIME/m_COMPTIME_Current_Pay_Period"
+          ],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "PASS",
+          "mappings": {
+            "COMP_TIME/m_COMPTIME_Load_COMP_TIME_DAILY_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 1,
+                "INF-GEN-004:WARNING": 1
+              },
+              "status": "CONVERTED"
+            }
+          },
+          "offload_tasks": [
+            "COMP_TIME/m_COMPTIME_Build_Message_Counters",
+            "COMP_TIME/m_COMPTIME_Current_Pay_Period"
+          ],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "COMP_TIME/m_COMPTIME_Build_Message_Counters": {
+            "INF-ING-002:WARNING": 1
+          },
+          "COMP_TIME/m_COMPTIME_Current_Pay_Period": {
+            "INF-ING-002:WARNING": 3
+          },
+          "COMP_TIME/m_COMPTIME_Load_COMP_TIME_DAILY_TBL": {
+            "INF-ING-002:WARNING": 1
+          }
+        },
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 3,
+        "mapplets_count": 0,
+        "rejected_files": [],
+        "status": "OK",
+        "workflows_count": 1
+      }
+    },
+    "hhs_cpm.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_ALT_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 2,
+                "INF-GEN-001:WARNING": 3,
+                "INF-GEN-002:WARNING": 2,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 70
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_DETAIL_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 19
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_1_2_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 2,
+                "INF-GEN-001:WARNING": 11,
+                "INF-GEN-004:WARNING": 5,
+                "INF-GEN-006:ERROR": 4,
+                "INF-PRS-002:ERROR": 6
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_3_FDR_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-002:WARNING": 3,
+                "INF-GEN-004:WARNING": 2,
+                "INF-GEN-006:ERROR": 32,
+                "INF-PRS-002:ERROR": 7
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_3_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 1,
+                "INF-GEN-002:WARNING": 3,
+                "INF-GEN-004:WARNING": 3,
+                "INF-GEN-006:ERROR": 28
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_YTD_STATE_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 33
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_FDR_CPM_NEWPAY_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 7,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 1
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_PMR_To_CPM_NEWPAY_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 11,
+                "INF-GEN-006:ERROR": 1
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [
+            "CPM/m_CPM_Build_Message_Counters",
+            "CPM/m_CPM_Current_Pay_Period",
+            "CPM/m_CPM_Load_CPM_MER_Staging_Tables",
+            "CPM/m_CPM_Load_CPM_PAD_Staging_Tables",
+            "CPM/m_CPM_Load_CPM_PMR_Staging_Tables",
+            "CPM/m_CPM_Load_CPM_YTD_Staging_Tables",
+            "CPM/m_Generic_Mapping"
+          ],
+          "project_diagnostics": {
+            "CPM/wf_CPM": {
+              "INF-DAG-002:ERROR": 8
+            }
+          }
+        },
+        "oracle": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_ALT_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 2,
+                "INF-GEN-001:WARNING": 3,
+                "INF-GEN-002:WARNING": 2,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 70
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_DETAIL_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 19
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_1_2_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 2,
+                "INF-GEN-001:WARNING": 11,
+                "INF-GEN-004:WARNING": 5,
+                "INF-GEN-006:ERROR": 2,
+                "INF-PRS-002:ERROR": 6
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_3_FDR_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-002:WARNING": 3,
+                "INF-GEN-004:WARNING": 2,
+                "INF-GEN-006:ERROR": 32,
+                "INF-PRS-002:ERROR": 7
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_3_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 1,
+                "INF-GEN-002:WARNING": 3,
+                "INF-GEN-004:WARNING": 3,
+                "INF-GEN-006:ERROR": 28
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_CPM_NEWPAY_STG_YTD_STATE_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 33
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_FDR_CPM_NEWPAY_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 7,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 1
+              },
+              "status": "PARTIAL"
+            },
+            "CPM/m_CPM_Load_PMR_To_CPM_NEWPAY_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 11,
+                "INF-GEN-006:ERROR": 1
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [
+            "CPM/m_CPM_Build_Message_Counters",
+            "CPM/m_CPM_Current_Pay_Period",
+            "CPM/m_CPM_Load_CPM_MER_Staging_Tables",
+            "CPM/m_CPM_Load_CPM_PAD_Staging_Tables",
+            "CPM/m_CPM_Load_CPM_PMR_Staging_Tables",
+            "CPM/m_CPM_Load_CPM_YTD_Staging_Tables",
+            "CPM/m_Generic_Mapping"
+          ],
+          "project_diagnostics": {
+            "CPM/wf_CPM": {
+              "INF-DAG-002:ERROR": 8
+            }
+          }
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "CPM/m_CPM_Build_Message_Counters": {
+            "INF-ING-002:WARNING": 5
+          },
+          "CPM/m_CPM_Current_Pay_Period": {
+            "INF-ING-002:WARNING": 3
+          },
+          "CPM/m_CPM_Load_CPM_MER_Staging_Tables": {
+            "INF-ING-002:WARNING": 3
+          },
+          "CPM/m_CPM_Load_CPM_NEWPAY_STG_ALT_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "CPM/m_CPM_Load_CPM_NEWPAY_STG_DETAIL_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_1_2_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_3_FDR_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_3_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "CPM/m_CPM_Load_CPM_NEWPAY_STG_YTD_STATE_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "CPM/m_CPM_Load_CPM_PAD_Staging_Tables": {
+            "INF-ING-002:WARNING": 3
+          },
+          "CPM/m_CPM_Load_CPM_PMR_Staging_Tables": {
+            "INF-ING-002:WARNING": 3
+          },
+          "CPM/m_CPM_Load_CPM_YTD_Staging_Tables": {
+            "INF-ING-002:WARNING": 3
+          },
+          "CPM/m_CPM_Load_FDR_CPM_NEWPAY_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "CPM/m_CPM_Load_PMR_To_CPM_NEWPAY_TBL": {
+            "INF-ING-002:WARNING": 2
+          }
+        },
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 15,
+        "mapplets_count": 1,
+        "rejected_files": [],
+        "status": "OK",
+        "workflows_count": 1
+      }
+    },
+    "hhs_ehrp2biis_update.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "EHRP2BIIS/m_EHRP2BIIS_UPDATE": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 3,
+                "INF-GEN-001:WARNING": 314,
+                "INF-GEN-004:WARNING": 9,
+                "INF-GEN-006:ERROR": 3
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {
+            "EHRP2BIIS/wf_EHRP2BIIS_UPDATE": {
+              "INF-DAG-002:ERROR": 1,
+              "INF-DAG-008:INFO": 1
+            }
+          }
+        },
+        "oracle": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "EHRP2BIIS/m_EHRP2BIIS_UPDATE": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 3,
+                "INF-GEN-001:WARNING": 314,
+                "INF-GEN-004:WARNING": 9,
+                "INF-GEN-006:ERROR": 3
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {
+            "EHRP2BIIS/wf_EHRP2BIIS_UPDATE": {
+              "INF-DAG-002:ERROR": 1,
+              "INF-DAG-008:INFO": 1
+            }
+          }
+        }
+      },
+      "ingest": {
+        "diagnostics": {},
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 1,
+        "mapplets_count": 0,
+        "rejected_files": [],
+        "status": "OK",
+        "workflows_count": 1
+      }
+    },
+    "hhs_les.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "LES/m_LESRPT_Load_LESC": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESD": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESL": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 4,
+                "INF-GEN-006:ERROR": 5
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESM": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 3
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESR": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESS": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 17,
+                "INF-GEN-006:ERROR": 6
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LEST": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESU": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LES_Load_LES_EMP_DETAIL_CURR_EARN_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LES_Load_LES_EMP_DETAIL_LEAVE_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 1
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LES_Load_LES_EMP_DETAIL_RETRO_EARN_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LES_Load_LES_PRIMARY_DATA_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 1,
+                "INF-GEN-004:WARNING": 1
+              },
+              "status": "CONVERTED"
+            }
+          },
+          "offload_tasks": [
+            "LES/m_LES_Build_Message_Counters",
+            "LES/m_LES_Current_Pay_Period",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_1_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_2_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_3_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_4_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_5_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_6_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_C_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_D_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_L_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_M_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_R_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_T_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_U_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_TBL",
+            "LES/m_LES_Load_LES_HEADER_TBL",
+            "LES/m_LES_NIH_FILE",
+            "LES/m_LES_Verify_Header",
+            "LES/m_LES_Verify_Record_Count"
+          ],
+          "project_diagnostics": {
+            "LES/wf_LES": {
+              "INF-DAG-002:ERROR": 11
+            }
+          }
+        },
+        "oracle": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "LES/m_LESRPT_Load_LESC": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESD": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESL": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 4,
+                "INF-GEN-006:ERROR": 5
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESM": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 3
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESR": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESS": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 17,
+                "INF-GEN-006:ERROR": 6
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LEST": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LESRPT_Load_LESU": {
+              "diagnostics": {
+                "INF-GEN-001:ERROR": 1,
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LES_Load_LES_EMP_DETAIL_CURR_EARN_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LES_Load_LES_EMP_DETAIL_LEAVE_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 1
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LES_Load_LES_EMP_DETAIL_RETRO_EARN_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            },
+            "LES/m_LES_Load_LES_PRIMARY_DATA_TBL": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 1,
+                "INF-GEN-004:WARNING": 1
+              },
+              "status": "CONVERTED"
+            }
+          },
+          "offload_tasks": [
+            "LES/m_LES_Build_Message_Counters",
+            "LES/m_LES_Current_Pay_Period",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_1_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_2_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_3_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_4_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_5_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_6_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_C_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_D_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_L_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_M_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_R_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_T_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_U_TBL",
+            "LES/m_LES_Load_LES_EMP_DETAIL_TBL",
+            "LES/m_LES_Load_LES_HEADER_TBL",
+            "LES/m_LES_NIH_FILE",
+            "LES/m_LES_Verify_Header",
+            "LES/m_LES_Verify_Record_Count"
+          ],
+          "project_diagnostics": {
+            "LES/wf_LES": {
+              "INF-DAG-002:ERROR": 11
+            }
+          }
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "LES/m_LESRPT_Load_LESC": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LESRPT_Load_LESD": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LESRPT_Load_LESL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LESRPT_Load_LESM": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LESRPT_Load_LESR": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LESRPT_Load_LESS": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LESRPT_Load_LEST": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LESRPT_Load_LESU": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Build_Message_Counters": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Current_Pay_Period": {
+            "INF-ING-002:WARNING": 3
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_CURR_EARN_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_LEAVE_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_1_TBL": {
+            "INF-ING-002:WARNING": 3
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_2_TBL": {
+            "INF-ING-002:WARNING": 3
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_3_TBL": {
+            "INF-ING-002:WARNING": 3
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_4_TBL": {
+            "INF-ING-002:WARNING": 3
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_5_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_6_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_C_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_D_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_L_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_M_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_R_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_T_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_U_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_RETRO_EARN_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_Load_LES_EMP_DETAIL_TBL": {
+            "INF-ING-002:WARNING": 3
+          },
+          "LES/m_LES_Load_LES_HEADER_TBL": {
+            "INF-ING-002:WARNING": 3
+          },
+          "LES/m_LES_Load_LES_PRIMARY_DATA_TBL": {
+            "INF-ING-002:WARNING": 2
+          },
+          "LES/m_LES_NIH_FILE": {
+            "INF-ING-002:WARNING": 1
+          },
+          "LES/m_LES_Verify_Header": {
+            "INF-ING-002:WARNING": 4
+          },
+          "LES/m_LES_Verify_Record_Count": {
+            "INF-ING-002:WARNING": 3
+          }
+        },
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 32,
+        "mapplets_count": 0,
+        "rejected_files": [],
+        "status": "OK",
+        "workflows_count": 1
+      }
+    },
+    "hhs_pay_calendar.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "Pay_Calendar/m_Pay_Calendar_Reset_Pay_Calendar": {
+              "diagnostics": {
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            },
+            "Pay_Calendar/m_Pay_Calendar_Set_Pay_Calendar": {
+              "diagnostics": {
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [
+            "Pay_Calendar/m_Pay_Calendar_Build_Message",
+            "Pay_Calendar/m_Pay_Calendar_Verify_Pay_Calendar"
+          ],
+          "project_diagnostics": {
+            "Pay_Calendar/wf_Pay_Calendar": {
+              "INF-DAG-002:ERROR": 2
+            }
+          }
+        },
+        "oracle": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "Pay_Calendar/m_Pay_Calendar_Reset_Pay_Calendar": {
+              "diagnostics": {
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            },
+            "Pay_Calendar/m_Pay_Calendar_Set_Pay_Calendar": {
+              "diagnostics": {
+                "INF-GEN-001:WARNING": 5,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 4
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [
+            "Pay_Calendar/m_Pay_Calendar_Build_Message",
+            "Pay_Calendar/m_Pay_Calendar_Verify_Pay_Calendar"
+          ],
+          "project_diagnostics": {
+            "Pay_Calendar/wf_Pay_Calendar": {
+              "INF-DAG-002:ERROR": 2
+            }
+          }
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "Pay_Calendar/m_Pay_Calendar_Set_Pay_Calendar": {
+            "INF-ING-002:WARNING": 2
+          }
+        },
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 4,
+        "mapplets_count": 0,
+        "rejected_files": [],
+        "status": "OK",
+        "workflows_count": 1
+      }
+    },
+    "hhs_pseudossn.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "Pseudossn/m_Pseudossn_Load_Archive_Pseudossn_Tbl_v1": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 1
+              },
+              "status": "CONVERTED"
+            },
+            "Pseudossn/m_Pseudossn_Load_SDA_Records_Pseudossn_Tbl": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            },
+            "Pseudossn/m_Pseudossn_Update_Timekeeper_Number": {
+              "diagnostics": {
+                "INF-GEN-001:WARNING": 61,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [
+            "Pseudossn/m_Pseudossn_Counters",
+            "Pseudossn/m_Pseudossn_Current_Pay_Period",
+            "Pseudossn/m_Pseudossn_Load_Pseudossn_From_SDA_Tbl",
+            "Pseudossn/m_Pseudossn_Load_Pseudossn_Tbl",
+            "Pseudossn/m_Pseudossn_Verify_Header_Date_Current_Pay_Period",
+            "Pseudossn/m_Pseudossn_Verify_Header_Date_Current_Pay_Period_Pseudossn_From_SDA",
+            "Pseudossn/m_Pseudossn_Verify_Record_Count"
+          ],
+          "project_diagnostics": {
+            "Pseudossn/wf_Pseudossn": {
+              "INF-DAG-002:ERROR": 2
+            }
+          }
+        },
+        "oracle": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "Pseudossn/m_Pseudossn_Load_Archive_Pseudossn_Tbl_v1": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-001:WARNING": 1
+              },
+              "status": "CONVERTED"
+            },
+            "Pseudossn/m_Pseudossn_Load_SDA_Records_Pseudossn_Tbl": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            },
+            "Pseudossn/m_Pseudossn_Update_Timekeeper_Number": {
+              "diagnostics": {
+                "INF-GEN-001:WARNING": 61,
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 2
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [
+            "Pseudossn/m_Pseudossn_Counters",
+            "Pseudossn/m_Pseudossn_Current_Pay_Period",
+            "Pseudossn/m_Pseudossn_Load_Pseudossn_From_SDA_Tbl",
+            "Pseudossn/m_Pseudossn_Load_Pseudossn_Tbl",
+            "Pseudossn/m_Pseudossn_Verify_Header_Date_Current_Pay_Period",
+            "Pseudossn/m_Pseudossn_Verify_Header_Date_Current_Pay_Period_Pseudossn_From_SDA",
+            "Pseudossn/m_Pseudossn_Verify_Record_Count"
+          ],
+          "project_diagnostics": {
+            "Pseudossn/wf_Pseudossn": {
+              "INF-DAG-002:ERROR": 2
+            }
+          }
+        }
+      },
+      "ingest": {
+        "diagnostics": {
+          "Pseudossn/m_Pseudossn_Counters": {
+            "INF-ING-002:WARNING": 1
+          },
+          "Pseudossn/m_Pseudossn_Current_Pay_Period": {
+            "INF-ING-002:WARNING": 1
+          },
+          "Pseudossn/m_Pseudossn_Load_Pseudossn_From_SDA_Tbl": {
+            "INF-ING-002:WARNING": 1
+          },
+          "Pseudossn/m_Pseudossn_Load_Pseudossn_Tbl": {
+            "INF-ING-002:WARNING": 1
+          },
+          "Pseudossn/m_Pseudossn_Verify_Header_Date_Current_Pay_Period": {
+            "INF-ING-002:WARNING": 1
+          },
+          "Pseudossn/m_Pseudossn_Verify_Header_Date_Current_Pay_Period_Pseudossn_From_SDA": {
+            "INF-ING-002:WARNING": 1
+          },
+          "Pseudossn/m_Pseudossn_Verify_Record_Count": {
+            "INF-ING-002:WARNING": 1
+          }
+        },
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 10,
+        "mapplets_count": 0,
+        "rejected_files": [],
+        "status": "OK",
+        "workflows_count": 1
+      }
+    },
+    "wf_m_employees_load.XML": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "Conversion_From_Infa/m_employees_load": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 2,
+                "INF-GEN-001:WARNING": 3,
+                "INF-GEN-006:ERROR": 1
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {
+            "Conversion_From_Infa/wf_m_employees_load": {
+              "INF-DAG-002:ERROR": 1
+            }
+          }
+        },
+        "oracle": {
+          "convert_status": "FAIL",
+          "mappings": {
+            "Conversion_From_Infa/m_employees_load": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 2,
+                "INF-GEN-001:WARNING": 3,
+                "INF-GEN-006:ERROR": 1
+              },
+              "status": "PARTIAL"
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {
+            "Conversion_From_Infa/wf_m_employees_load": {
+              "INF-DAG-002:ERROR": 1
+            }
+          }
+        }
+      },
+      "ingest": {
+        "diagnostics": {},
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 1,
+        "mapplets_count": 0,
+        "rejected_files": [],
+        "status": "OK",
+        "workflows_count": 1
+      }
+    },
+    "wf_m_union_ledger.xml": {
+      "dialects": {
+        "duckdb": {
+          "convert_status": "PASS",
+          "mappings": {
+            "Finance_Union/m_union_ledger": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1
+              },
+              "status": "CONVERTED"
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        },
+        "oracle": {
+          "convert_status": "PASS",
+          "mappings": {
+            "Finance_Union/m_union_ledger": {
+              "diagnostics": {
+                "INF-GEN-001:INFO": 1
+              },
+              "status": "CONVERTED"
+            }
+          },
+          "offload_tasks": [],
+          "project_diagnostics": {}
+        }
+      },
+      "ingest": {
+        "diagnostics": {},
+        "exit_code": 0,
+        "files_parsed": 1,
+        "files_rejected": 0,
+        "mappings_count": 1,
+        "mapplets_count": 0,
+        "rejected_files": [],
+        "status": "OK",
+        "workflows_count": 1
+      }
+    }
+  }
+}

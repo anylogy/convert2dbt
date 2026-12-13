@@ -1,0 +1,22 @@
+{{ provenance_header }}
+{% if materialization_todo %}
+-- {{ materialization_todo | sql_comment }}
+{{ '{{' }} config(
+    materialized='incremental',
+    incremental_strategy='append',
+    on_schema_change='fail'
+) {{ '}}' }}
+{% elif materialization == "incremental" %}
+{{ '{{' }} config(
+    materialized='incremental',
+    incremental_strategy={{ (incremental_strategy or "merge") | jinja_str }},
+    on_schema_change='fail'{% if unique_key and incremental_strategy != "append" %},
+    unique_key={{ unique_key | jinja_list }}{% endif %}{% if merge_exclude_columns and (incremental_strategy or "merge") == "merge" %},
+    merge_exclude_columns={{ merge_exclude_columns | jinja_list }}{% endif %}
+
+) {{ '}}' }}
+{% else %}
+{{ '{{' }} config(materialized={{ materialization | jinja_str }}) {{ '}}' }}
+{% endif %}
+
+{{ body_sql }}

@@ -1,0 +1,13 @@
+Emp_id,first_name,last_name,hired_date,last_upd_date,salary,dept_name,loc_code
+1001,Ada,Lovelace,2021-03-15,2026-11-28 09:15:00,145000.00,Engineering,NYC
+1002,Alan,Turing,2022-07-01,2026-11-28 09:16:00,162500.50,Engineering,LDN
+1003,Grace,Hopper,2020-06-10,2026-11-29 14:30:00,178000.00,Analytics,SFO
+1004,Katherine,Johnson,2023-01-20,2026-11-30 11:05:00,154000.25,Analytics,NYC
+1005,Margaret,Hamilton,2024-05-05,2026-12-01 08:45:00,168000.00,Engineering,BOS
+1006,Donald,Knuth,2021-11-12,2026-12-01 10:20:00,139500.00,Finance,CHI
+1007,Barbara,Liskov,2025-02-14,2026-12-02 16:00:00,151000.00,Finance,
+1008,Linus,Torvalds,2018-04-15,2026-11-20 07:00:00,190000.00,Engineering,PDX
+1009,ABCDE,FilteredVar,2022-09-01,2026-11-25 12:00:00,120000.00,Operations,NYC
+1010,Legacy,User,2022-08-19,2026-11-25 12:05:00,115000.00,000_LEGACY,DAL
+1011,Excluded,Dept,2023-04-11,2026-11-25 12:10:00,110000.00,ZZZ,ATL
+1012,Excluded,YYY,2023-04-12,2026-11-25 12:15:00,108000.00,Operations,ATL

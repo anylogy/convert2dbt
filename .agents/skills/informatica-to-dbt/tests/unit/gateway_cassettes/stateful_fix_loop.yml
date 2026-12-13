@@ -1,0 +1,15 @@
+interactions:
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 200
+      reply: |
+        {"files": [{"relative_path": "models/marts/fin/fct_delta.sql", "file_kind": "sql_model",
+          "content": "{{ config(materialized='table') }}\nselect acct_id, IIF(acct_id > 0, 1, 0) as o_delta\nfrom {{ ref('stg_fin__src') }}\n"}],
+         "diagnostics": []}
+  - request: {method: POST, path: /v1/chat/completions}
+    response:
+      status: 200
+      reply: |
+        {"files": [{"relative_path": "models/marts/fin/fct_delta.sql", "file_kind": "sql_model",
+          "content": "{{ config(materialized='table') }}\nselect\n    acct_id,\n    amount - lag(amount) over (partition by acct_id order by acct_id) as o_delta,\n    '__INF_LIT_001__' as source_host\nfrom {{ ref('stg_fin__src') }}\n"}],
+         "diagnostics": []}
