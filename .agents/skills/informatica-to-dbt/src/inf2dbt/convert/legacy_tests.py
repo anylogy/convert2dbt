@@ -24,7 +24,7 @@ from inf2dbt.convert.expr_translator import (
     translate_expression,
 )
 from inf2dbt.models.diagnostics import ErrorSeverity
-from inf2dbt.models.ir import MappingIR, NodeIR, PortIR
+from inf2dbt.models.ir import MappingIR, NodeIR, PortIR, is_joiner_master_port
 from inf2dbt.models.proposal import ProposedModel
 
 _PARAM_SENTINEL = "__infa_param_placeholder__"
@@ -326,7 +326,7 @@ def _is_nullable_joiner_port(joiner_node: NodeIR, port: PortIR) -> bool:
         return False
     if join_type == "full outer join":
         return True
-    is_master = "MASTER" in (port.raw_port_type or "").upper()
+    is_master = is_joiner_master_port(port)
     if join_type == "master outer join":
         # Master Outer Join keeps all Detail rows -> Master side is nullable.
         return is_master

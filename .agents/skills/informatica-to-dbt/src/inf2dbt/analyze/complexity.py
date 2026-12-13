@@ -62,6 +62,8 @@ _OFFLOAD_MEDIATION_NODE_TYPES = {
     "Web Services Consumer",
     "XML Parser",
     "XML Generator",
+    "Unstructured Data",
+    "Unstructured Data Transformation",
 }
 
 _MANUAL_REDESIGN_NODE_TYPES = {
@@ -69,6 +71,8 @@ _MANUAL_REDESIGN_NODE_TYPES = {
     "Custom Transformation": "CUSTOM_TRANSFORMATION",
     "Stored Procedure": "STORED_PROCEDURE",
     "SQL Transformation": "SQL_TRANSFORMATION",
+    "Data Masking": "DATA_MASKING_TRANSFORMATION",
+    "Data Masking Transformation": "DATA_MASKING_TRANSFORMATION",
 }
 
 _BOILERPLATE_ATTR_KEYS = {

@@ -70,6 +70,33 @@ class PortIR(BaseModel):
     key_type: str | None = None
     nullable: str | None = None
     rank_port: bool = False
+    master_port: bool = False
+    sort_key: bool = False
+    sort_direction: str | None = None
+    field_attributes: dict[str, str] = Field(default_factory=dict)
+
+
+def is_truthy_infa_flag(value: str | None) -> bool:
+    """Return True for PowerCenter XML boolean truth values (YES/TRUE/1/Y)."""
+    return (value or "").strip().upper() in ("YES", "TRUE", "1", "Y")
+
+
+def is_joiner_master_port(port: PortIR) -> bool:
+    """Return True when a Joiner port belongs to the Master stream."""
+    if port.master_port:
+        return True
+    raw_tokens = {
+        tok.strip().upper() for tok in (port.raw_port_type or "").split("/") if tok.strip()
+    }
+    if "MASTER" in raw_tokens:
+        return True
+    if (port.group_name or "").strip().upper() == "MASTER":
+        return True
+    for key, val in port.field_attributes.items():
+        if key.strip().lower() in ("master", "is master", "master port", "ismaster"):
+            if is_truthy_infa_flag(val):
+                return True
+    return False
 
 
 class NodeIR(BaseModel):
@@ -139,6 +166,8 @@ class MappletIR(BaseModel):
 class WorkflowTaskIR(BaseModel):
     instance_name: str
     task_type: str
+    task_name: str | None = None
+    reusable: bool = False
     mapping_name: str | None = None
     session_name: str | None = None
     attributes: dict[str, str] = Field(default_factory=dict)

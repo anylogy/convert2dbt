@@ -57,6 +57,7 @@ def _merge_folder_catalogs(bundles: list[SplitBundle]) -> dict[str, FolderCatalo
             merged.sources.update(cat.sources)
             merged.targets.update(cat.targets)
             merged.reusable_transformations.update(cat.reusable_transformations)
+            merged.reusable_tasks.update(cat.reusable_tasks)
             merged.mapplets.update(cat.mapplets)
             merged.shortcuts.update(cat.shortcuts)
             merged.sessions.extend(cat.sessions)
@@ -514,7 +515,30 @@ def normalize_bundles(
     for bundle in bundles:
         diagnostics.extend(bundle.diagnostics)
 
-    all_workflows = [wf for bundle in bundles for wf in bundle.workflows]
+    all_workflows: list[WorkflowIR] = []
+    for bundle in bundles:
+        for wf in bundle.workflows:
+            folder_cat = global_folders.get(wf.folder_name)
+            if folder_cat and folder_cat.reusable_tasks:
+                updated_tasks = []
+                changed_wf = False
+                for task in wf.tasks:
+                    lookup_name = task.task_name or task.instance_name
+                    reusable_attrs = (
+                        folder_cat.reusable_tasks.get(lookup_name) if task.reusable else None
+                    )
+                    if reusable_attrs:
+                        merged_attrs = {**reusable_attrs, **task.attributes}
+                        if merged_attrs != task.attributes:
+                            updated_tasks.append(
+                                task.model_copy(update={"attributes": merged_attrs})
+                            )
+                            changed_wf = True
+                            continue
+                    updated_tasks.append(task)
+                if changed_wf:
+                    wf = wf.model_copy(update={"tasks": updated_tasks})
+            all_workflows.append(wf)
     raw_mappings = [m for bundle in bundles for m in bundle.mappings]
 
     shortcut_resolved: list[MappingIR] = []

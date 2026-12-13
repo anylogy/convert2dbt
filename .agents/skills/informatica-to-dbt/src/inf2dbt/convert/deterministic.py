@@ -103,6 +103,8 @@ from inf2dbt.models.ir import (
     MappletIR,
     NodeIR,
     PortIR,
+    is_joiner_master_port,
+    is_truthy_infa_flag,
 )
 from inf2dbt.models.proposal import HierarchyProposal, ProposedModel
 from inf2dbt.propose.hierarchy_planner import slugify
@@ -1854,6 +1856,46 @@ def _lower_router_node(
     return ctes, port_cte_map
 
 
+def _resolve_joiner_side(
+    inst_name: str,
+    side_label: str,
+    side_ctes: list[str],
+    side_pairs: list[tuple[str, tuple[str, str]]],
+    side_map: dict[str, str],
+    cte_order: Mapping[str, int],
+    cte_available: Mapping[str, Mapping[tuple[str, str], str]],
+) -> tuple[str | None, str | None]:
+    """Resolve one Joiner input side (Master or Detail) to a single upstream CTE or fail closed."""
+    if not side_ctes:
+        return (
+            None,
+            f"Joiner '{inst_name}' has no connected {side_label} stream "
+            "(cannot distinguish Master from Detail; refusing to emit a self-join).",
+        )
+    if len(side_ctes) == 1:
+        return side_ctes[0], None
+    ordered = sorted(side_ctes, key=lambda c: cte_order.get(c, -1), reverse=True)
+    covering = next(
+        (
+            c
+            for c in ordered
+            if all(sp in cte_available.get(c, {}) for _, sp in side_pairs)
+        ),
+        None,
+    )
+    if covering is not None:
+        avail_c = cte_available[covering]
+        for pname, sp in side_pairs:
+            side_map[pname] = avail_c[sp]
+        return covering, None
+    ctes_desc = ", ".join(sorted(side_ctes))
+    return (
+        None,
+        f"Joiner '{inst_name}' {side_label} side combines multiple upstream streams "
+        f"({ctes_desc}); cannot distinguish Master from Detail safely.",
+    )
+
+
 def _lower_joiner_node(
     node: NodeIR,
     *,
@@ -2084,9 +2126,113 @@ _ROW_ID_SQL = {
     "oracle": "rownum",
     "tsql": "row_number() over (order by (select null))",
 }
-_EQ_TERM_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*$"
+_LKP_CMP_TERM_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=|!=|<>|<=|>=|<|>)\s*([A-Za-z_][A-Za-z0-9_]*)\s*$"
 )
+_TOP_LEVEL_BOOL_KW_RE = re.compile(r"\b(?:AND|OR)\b", re.I)
+
+
+def _strip_outer_parens(text: str) -> str:
+    """Strip balanced outer parentheses wrapping the entire expression."""
+    s = text.strip()
+    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
+        depth = 0
+        in_str = False
+        wraps_all = True
+        i = 0
+        while i < len(s):
+            ch = s[i]
+            if in_str:
+                if ch == "'":
+                    if i + 1 < len(s) and s[i + 1] == "'":
+                        i += 2
+                        continue
+                    in_str = False
+            else:
+                if ch == "'":
+                    in_str = True
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and i < len(s) - 1:
+                        wraps_all = False
+                        break
+            i += 1
+        if not wraps_all or depth != 0:
+            break
+        s = s[1:-1].strip()
+    return s
+
+
+def _split_top_level_cmp(term: str) -> tuple[str, str, str] | None:
+    """Split a single top-level `<lhs> <op> <rhs>` comparison outside quotes and parens."""
+    depth = 0
+    in_str = False
+    hit: tuple[int, int, str] | None = None
+    top_chunks: list[str] = []
+    chunk_start = 0
+    i = 0
+    n = len(term)
+    while i < n:
+        ch = term[i]
+        if in_str:
+            if ch == "'":
+                if i + 1 < n and term[i + 1] == "'":
+                    i += 2
+                    continue
+                in_str = False
+                chunk_start = i + 1
+            i += 1
+            continue
+        if ch == "'":
+            if depth == 0:
+                top_chunks.append(term[chunk_start:i])
+            in_str = True
+            i += 1
+            continue
+        if ch == "(":
+            if depth == 0:
+                top_chunks.append(term[chunk_start:i])
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth = max(0, depth - 1)
+            if depth == 0:
+                chunk_start = i + 1
+            i += 1
+            continue
+        if depth == 0:
+            two = term[i : i + 2]
+            if two in ("!=", "<>", "<=", ">="):
+                if hit is not None:
+                    return None
+                top_chunks.append(term[chunk_start:i])
+                hit = (i, i + 2, two)
+                chunk_start = i + 2
+                i += 2
+                continue
+            if ch in ("=", "<", ">"):
+                if hit is not None:
+                    return None
+                top_chunks.append(term[chunk_start:i])
+                hit = (i, i + 1, ch)
+                chunk_start = i + 1
+                i += 1
+                continue
+        i += 1
+    if in_str or depth != 0 or hit is None:
+        return None
+    top_chunks.append(term[chunk_start:])
+    if any(_TOP_LEVEL_BOOL_KW_RE.search(chunk) for chunk in top_chunks):
+        return None
+    start, end, op = hit
+    lhs = term[:start].strip()
+    rhs = term[end:].strip()
+    if not lhs or not rhs:
+        return None
+    return lhs, op, rhs
 
 
 def _null_safe_eq(left: str, right: str, dialect: str) -> str:
@@ -2272,7 +2418,13 @@ def _lower_lookup_node(
 
     lkp_ports = [p for p in node.ports if _is_lookup_table_port(p)]
     lkp_cols = [p.name for p in lkp_ports]
-    in_ports = {p.name for p in node.ports if not _is_lookup_table_port(p)}
+    in_port_objs = [
+        p
+        for p in node.ports
+        if not _is_lookup_table_port(p)
+        or "INPUT" in {tok.strip().upper() for tok in (p.raw_port_type or "").split("/")}
+    ]
+    in_ports = {p.name for p in in_port_objs}
     passthrough_io_ports = [
         p
         for p in node.ports
@@ -2349,22 +2501,31 @@ def _lower_lookup_node(
         )
     ctes.append(CteBlock(name=lkp_src_cte, sql=lkp_base_sql))
 
-    qual_map: dict[str, str] = {}
+    in_qual_map: dict[str, str] = {}
+    lkp_qual_map: dict[str, str] = {}
     col_types: dict[tuple[str | None, str], ValueInfo] = {}
-    in_ports_by_name = {p.name: p for p in node.ports if not _is_lookup_table_port(p)}
+    in_ports_by_name = {p.name: p for p in in_port_objs}
+    incoming_lower = {k.lower(): v for k, v in incoming_map.items()}
+    in_types_lower = {k.lower(): v for k, v in in_types.items()}
     for pname in in_ports:
-        col_ident = incoming_map.get(pname, _sql_ident(pname))
-        qual_map[pname] = f"u.{col_ident}"
+        col_ident = incoming_map.get(pname, incoming_lower.get(pname.lower(), _sql_ident(pname)))
+        in_qual_map[pname.lower()] = f"u.{col_ident}"
         port_obj = in_ports_by_name.get(pname)
         up_info = in_types.get(
-            pname, ValueInfo(classify_datatype(port_obj.datatype if port_obj else None))
+            pname,
+            in_types_lower.get(
+                pname.lower(),
+                ValueInfo(classify_datatype(port_obj.datatype if port_obj else None)),
+            ),
         )
         col_types[("u", col_ident.lower())] = up_info
     for port in lkp_ports:
         lkp_info = ValueInfo(classify_datatype(port.datatype))
         col_types[("lkp", _sql_ident(port.name).lower())] = lkp_info
-        if port.name not in in_ports:
-            qual_map[port.name] = f"lkp.{_sql_ident(port.name)}"
+        lkp_qual_map[port.name.lower()] = f"lkp.{_sql_ident(port.name)}"
+    lhs_qual_map = {**in_qual_map, **lkp_qual_map}
+    rhs_qual_map = {**lkp_qual_map, **in_qual_map}
+    qual_map = rhs_qual_map
 
     raw_cond = get_attr_ci(attrs, "Lookup condition")
     if not raw_cond:
@@ -2375,28 +2536,41 @@ def _lower_lookup_node(
     eq_keys: list[str] = []
     cond_sql: list[str] = []
     for term in terms:
-        m = _EQ_TERM_RE.match(term)
-        if m and cached and {m.group(1).lower(), m.group(2).lower()} & lkp_lower:
-            left = _replace_identifiers_outside_strings(m.group(1), qual_map)
-            right = _replace_identifiers_outside_strings(m.group(2), qual_map)
-            # Cached lookups match NULL to NULL (the cache treats NULL as a key value).
-            eq_sql = _null_safe_eq(left, right, dialect)
-            checked_eq = typeflow.check_condition(
-                eq_sql,
-                term,
-                where=f"Lookup {node.instance_name}",
-                col_types=col_types,
-                node_name=node.instance_name,
-                diagnostics=diagnostics,
-            )
-            cond_sql.append(checked_eq)
-            if m.group(1).lower() in lkp_lower:
-                eq_keys.append(_sql_ident(m.group(1)))
+        stripped_term = _strip_outer_parens(term)
+        m = _LKP_CMP_TERM_RE.match(stripped_term)
+        if m:
+            lhs_tok, op, rhs_tok = m.group(1), m.group(2), m.group(3)
+            left = _replace_identifiers_outside_strings(lhs_tok, lhs_qual_map)
+            right = _replace_identifiers_outside_strings(rhs_tok, rhs_qual_map)
+            if op == "=" and cached and {lhs_tok.lower(), rhs_tok.lower()} & lkp_lower:
+                # Cached lookups match NULL to NULL (the cache treats NULL as a key value).
+                eq_sql = _null_safe_eq(left, right, dialect)
+                checked_eq = typeflow.check_condition(
+                    eq_sql,
+                    term,
+                    where=f"Lookup {node.instance_name}",
+                    col_types=col_types,
+                    node_name=node.instance_name,
+                    diagnostics=diagnostics,
+                )
+                cond_sql.append(checked_eq)
+                if lhs_tok.lower() in lkp_lower:
+                    eq_keys.append(_sql_ident(lhs_tok))
+                else:
+                    eq_keys.append(_sql_ident(rhs_tok))
+                continue
+            qualified_term = f"{left} {op} {right}"
+        else:
+            cmp_parts = _split_top_level_cmp(stripped_term)
+            if cmp_parts is not None:
+                lhs_raw, op, rhs_raw = cmp_parts
+                left = _replace_identifiers_outside_strings(lhs_raw, lhs_qual_map)
+                right = _replace_identifiers_outside_strings(rhs_raw, rhs_qual_map)
+                qualified_term = f"{left} {op} {right}"
             else:
-                eq_keys.append(_sql_ident(m.group(2)))
-            continue
+                qualified_term = _replace_identifiers_outside_strings(term, qual_map)
         res = translate_expression(
-            _replace_identifiers_outside_strings(term, qual_map),
+            qualified_term,
             target_dialect=target_dialect,
             source_artifact=source_artifact,
             node_name=node.instance_name,
@@ -3086,6 +3260,14 @@ def _is_rankindex_port(port: PortIR) -> bool:
     )
 
 
+def _has_rank_field_attr(port: PortIR) -> bool:
+    for key, val in port.field_attributes.items():
+        if key.strip().lower() in ("rank port", "rankport", "is rank port", "is_rank_port"):
+            if is_truthy_infa_flag(val):
+                return True
+    return False
+
+
 def _is_rank_port(port: PortIR) -> bool:
     if _is_rankindex_port(port):
         return False
@@ -3096,7 +3278,9 @@ def _is_rank_port(port: PortIR) -> bool:
     }
     if "RANK" in raw_tokens:
         return True
-    return (port.expression_type or "").strip().upper() in ("RANKPORT", "RANK")
+    if (port.expression_type or "").strip().upper() in ("RANKPORT", "RANK"):
+        return True
+    return _has_rank_field_attr(port)
 
 
 def _lower_rank_node(
@@ -3276,7 +3460,7 @@ def _lower_rank_node(
                 for tok in (port.raw_port_type or "").split("/")
                 if tok.strip()
             }
-            if port.rank_port or "RANK" in raw_tokens:
+            if port.rank_port or "RANK" in raw_tokens or _has_rank_field_attr(port):
                 _block(f"cannot use generated RANKINDEX port '{port.name}' as the Rank port.")
             rankindex_col = col_alias
             output_col_map[port.name] = rankindex_col
@@ -3440,7 +3624,10 @@ def _build_union_streams(
     in_ports = [p for p in node.ports if p.port_type == "INPUT"]
     out_ports = [p for p in node.ports if p.port_type in ("OUTPUT", "INPUT/OUTPUT")]
     out_by_lower = {p.name.lower(): p for p in out_ports}
-    all_ports_by_name = {p.name: p for p in node.ports}
+    in_ports_by_name: dict[str, list[PortIR]] = {}
+    for p in in_ports:
+        in_ports_by_name.setdefault(p.name, []).append(p)
+    non_in_ports_by_name = {p.name: p for p in node.ports if p.port_type != "INPUT"}
 
     if not out_ports:
         _block(
@@ -3477,7 +3664,7 @@ def _build_union_streams(
         streams_by_cte: dict[str, dict[str, str]] = {}
         types_by_cte: dict[str, dict[str, ValueInfo]] = {}
         for conn in raw_conns:
-            port = all_ports_by_name.get(conn.to_field)
+            port = non_in_ports_by_name.get(conn.to_field)
             if port is None:
                 _block(
                     f"Union '{node.instance_name}' receives connector to unknown port "
@@ -3531,19 +3718,29 @@ def _build_union_streams(
     conn_by_in_port: dict[str, tuple[str, str]] = {}
     conns_by_group: dict[str, dict[str, tuple[str, str]]] = {}
     for conn in raw_conns:
-        port = all_ports_by_name.get(conn.to_field)
-        if port is None:
+        matched_in = in_ports_by_name.get(conn.to_field)
+        if matched_in:
+            if len(matched_in) > 1:
+                _block(
+                    f"Union '{node.instance_name}' defines multiple INPUT ports named "
+                    f"'{conn.to_field}'; cannot resolve incoming connector unambiguously.",
+                    f"ambiguous input port {conn.to_field}",
+                )
+                continue
+            port = matched_in[0]
+        else:
+            non_in_port = non_in_ports_by_name.get(conn.to_field)
+            if non_in_port is not None:
+                _block(
+                    f"Union '{node.instance_name}' receives connector into non-INPUT port "
+                    f"'{conn.to_field}' ({non_in_port.port_type}).",
+                    f"non-input target port {conn.to_field}",
+                )
+                continue
             _block(
                 f"Union '{node.instance_name}' receives connector to unknown port "
                 f"'{conn.to_field}'.",
                 f"unknown port {conn.to_field}",
-            )
-            continue
-        if port.port_type != "INPUT":
-            _block(
-                f"Union '{node.instance_name}' receives connector into non-INPUT port "
-                f"'{conn.to_field}' ({port.port_type}).",
-                f"non-input target port {conn.to_field}",
             )
             continue
         if port.name in conn_by_in_port:
@@ -4763,10 +4960,17 @@ def _lower_node_chain(
                 to_f: avail_on_up.get((src_i, src_f), _sql_ident(src_f))
                 for to_f, (src_i, src_f) in conns_in.items()
             }
+            in_ports_lookup = {
+                p.name: p for p in node.ports if not _is_lookup_table_port(p)
+            }
             in_types = {
                 to_f: typeflow.incoming_info(
                     src_pair,
-                    node_ports_by_name[to_f].datatype if to_f in node_ports_by_name else None,
+                    in_ports_lookup[to_f].datatype
+                    if to_f in in_ports_lookup
+                    else (
+                        node_ports_by_name[to_f].datatype if to_f in node_ports_by_name else None
+                    ),
                 )
                 for to_f, src_pair in conns_in.items()
             }
@@ -4808,6 +5012,8 @@ def _lower_node_chain(
         if ntype == "Joiner":
             master_ctes: list[str] = []
             detail_ctes: list[str] = []
+            master_pairs: list[tuple[str, tuple[str, str]]] = []
+            detail_pairs: list[tuple[str, tuple[str, str]]] = []
             master_map: dict[str, str] = {}
             detail_map: dict[str, str] = {}
             master_types: dict[str, ValueInfo] = {}
@@ -4820,39 +5026,82 @@ def _lower_node_chain(
                 up_c = loc[0] if loc else instance_cte.get(src_pair[0], "")
                 col = loc[1] if loc else _sql_ident(src_pair[1])
                 up_info = typeflow.incoming_info(src_pair, p.datatype)
-                is_master = "MASTER" in (p.raw_port_type or "").upper()
-                if is_master:
+                if is_joiner_master_port(p):
                     if up_c and up_c not in master_ctes:
                         master_ctes.append(up_c)
+                    master_pairs.append((p.name, src_pair))
                     master_map[p.name] = col
                     master_types[p.name] = up_info
                 else:
                     if up_c and up_c not in detail_ctes:
                         detail_ctes.append(up_c)
+                    detail_pairs.append((p.name, src_pair))
                     detail_map[p.name] = col
                     detail_types[p.name] = up_info
 
-            fallback_m = upstream_ctes_for_node[0] if upstream_ctes_for_node else ""
-            fallback_d = upstream_ctes_for_node[-1] if upstream_ctes_for_node else fallback_m
-            m_cte = master_ctes[0] if master_ctes else fallback_m
-            d_cte = detail_ctes[0] if detail_ctes else fallback_d
-            if not m_cte:
-                continue
-            cte_name = _unique_cte(inst_name)
-            j_cte, out_map = _lower_joiner_node(
-                node,
-                cte_name=cte_name,
-                master_cte=m_cte,
-                detail_cte=d_cte,
-                master_ports=master_map,
-                detail_ports=detail_map,
-                master_types=master_types,
-                detail_types=detail_types,
-                typeflow=typeflow,
-                target_dialect=target_dialect,
-                source_artifact=mapping.artifact_id,
-                diagnostics=diagnostics,
+            cte_order = {c.name: idx for idx, c in enumerate(ctes)}
+            m_cte, m_err = _resolve_joiner_side(
+                inst_name, "Master", master_ctes, master_pairs, master_map, cte_order, cte_available
             )
+            d_cte, d_err = _resolve_joiner_side(
+                inst_name, "Detail", detail_ctes, detail_pairs, detail_map, cte_order, cte_available
+            )
+            if not master_ctes:
+                joiner_err = m_err
+            elif not detail_ctes:
+                joiner_err = d_err
+            else:
+                joiner_err = m_err or d_err
+            if joiner_err is not None or not m_cte or not d_cte:
+                reason = joiner_err or (
+                    f"Joiner '{inst_name}' cannot distinguish Master and Detail streams."
+                )
+                diagnostics.append(_blocker(mapping, inst_name, reason))
+                cte_name = _unique_cte(inst_name)
+                empty_from = (
+                    "\nfrom dual\nwhere 1 = 0"
+                    if normalize_dialect(target_dialect) == "oracle"
+                    else "\nwhere 1 = 0"
+                )
+                projs_j: list[str] = []
+                emitted_j: set[str] = set()
+                out_map = {}
+                for p in node.ports:
+                    alias = _sql_ident(p.name)
+                    typeflow.set_port(
+                        inst_name, p.name, ValueInfo(classify_datatype(p.datatype))
+                    )
+                    if alias.lower() not in emitted_j:
+                        projs_j.append(f"null as {alias}")
+                        emitted_j.add(alias.lower())
+                    out_map[p.name] = alias
+                if not projs_j:
+                    projs_j = ["1 as placeholder"]
+                j_cte = CteBlock(
+                    name=cte_name,
+                    sql="select\n    " + ",\n    ".join(projs_j) + empty_from,
+                    comment=(
+                        f"{TODO_MARKER}: INF-GEN-006 "
+                        f"{sanitize_sql_comment(reason, limit=140)}"
+                    ),
+                    output_cols=list(emitted_j),
+                )
+            else:
+                cte_name = _unique_cte(inst_name)
+                j_cte, out_map = _lower_joiner_node(
+                    node,
+                    cte_name=cte_name,
+                    master_cte=m_cte,
+                    detail_cte=d_cte,
+                    master_ports=master_map,
+                    detail_ports=detail_map,
+                    master_types=master_types,
+                    detail_types=detail_types,
+                    typeflow=typeflow,
+                    target_dialect=target_dialect,
+                    source_artifact=mapping.artifact_id,
+                    diagnostics=diagnostics,
+                )
             ctes.append(j_cte)
             instance_cte[inst_name] = cte_name
             current_stream_cte = cte_name
