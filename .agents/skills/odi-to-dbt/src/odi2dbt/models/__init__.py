@@ -16,6 +16,9 @@ from odi2dbt.models.ir import (
     MappingIR,
     PackageIR,
     PackageStepIR,
+    mapping_folder_key,
+    mapping_package_key,
+    package_mapping_key,
 )
 from odi2dbt.models.proposal import (
     HierarchyProposal,
@@ -46,4 +49,7 @@ __all__ = [
     "ProposedSelector",
     "ProposedSnapshot",
     "ReconcileConfig",
+    "mapping_folder_key",
+    "mapping_package_key",
+    "package_mapping_key",
 ]

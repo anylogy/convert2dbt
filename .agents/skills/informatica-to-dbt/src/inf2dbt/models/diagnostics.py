@@ -75,6 +75,22 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorSeverity.INFO,
         "Non-SQL / fixed-width / procedural mediation mapping routed to OFFLOAD_ETL.",
     ),
+    "INF-ASM-010": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.ERROR,
+        "Workflow session task has no matching SESSION definition in the ingested export; "
+        "mapping reference cannot be resolved.",
+    ),
+    "INF-ASM-011": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.ERROR,
+        "Workflow session references a mapping absent from the ingested IR corpus.",
+    ),
+    "INF-ASM-012": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.WARNING,
+        "Unscheduled orphan mapping is not invoked by any ingested workflow.",
+    ),
     "INF-PRS-001": (
         ErrorKind.PARSING,
         ErrorSeverity.ERROR,

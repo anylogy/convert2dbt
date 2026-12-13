@@ -407,6 +407,21 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorSeverity.ERROR,
         "Mapping IR carries ingest ERROR diagnostics; the deterministic route is blocked.",
     ),
+    "ODI-ASM-010": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.WARNING,
+        "Exported REUSABLE_MAPPING is not referenced by any mapping in the ingested corpus.",
+    ),
+    "ODI-ASM-011": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.WARNING,
+        "Unpackaged STANDALONE_MAPPING orphan is not invoked by any ODI package in the ingested corpus.",
+    ),
+    "ODI-ASM-012": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.ERROR,
+        "Ingested ODI package references a mapping absent from the ingested IR corpus.",
+    ),
     "ODI-DAG-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.ERROR,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
@@ -10,14 +11,22 @@ from typing import Literal
 from odi2dbt.analyze.graph import build_component_graph
 from odi2dbt.analyze.reusable import (
     ReusableMappingIndex,
+    count_reusable_callers,
     input_signatures,
     is_reusable_component,
     output_signatures,
     parse_is_flatten,
 )
 from odi2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
-from odi2dbt.models.ir import ComponentIR, MappingIR
+from odi2dbt.models.ir import (
+    ComponentIR,
+    MappingIR,
+    PackageIR,
+    mapping_package_key,
+    package_mapping_key,
+)
 
+CompletenessStatus = Literal["COMPLETE", "HAS_ORPHANS", "INCOMPLETE"]
 ComplexityTier = Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
 MigrationRoute = Literal["DETERMINISTIC", "HYBRID_LLM", "OFFLOAD_ETL", "SKIP_DORMANT"]
 
@@ -480,3 +489,176 @@ def _is_deterministic_component(comp_type: str, role: str, is_reusable: bool) ->
     if role == "SIGNATURE":
         return is_reusable
     return comp_type in DETERMINISTIC_TRANSFORM_TYPES
+
+
+@dataclass(frozen=True)
+class MissingCorpusReference:
+    source_artifact: str
+    reference_kind: Literal["MISSING_PACKAGE_MAPPING", "MISSING_REUSABLE_MAPPING"]
+    target: str
+    component_name: str | None = None
+
+
+@dataclass
+class CorpusAssessmentSummary:
+    completeness_status: CompletenessStatus = "COMPLETE"
+    mappings_count: int = 0
+    packaged_mappings_count: int = 0
+    standalone_orphan_mappings_count: int = 0
+    reusable_mappings_count: int = 0
+    unused_reusable_mappings_count: int = 0
+    packages_count: int = 0
+    missing_package_mappings_count: int = 0
+    missing_reusable_references_count: int = 0
+    missing_references_count: int = 0
+    orphan_mappings_count: int = 0
+    route_counts: dict[str, int] = field(default_factory=dict)
+    tier_counts: dict[str, int] = field(default_factory=dict)
+    component_type_counts: dict[str, int] = field(default_factory=dict)
+    missing_references: list[MissingCorpusReference] = field(default_factory=list)
+    standalone_orphan_mappings: list[str] = field(default_factory=list)
+    unused_reusable_mappings: list[str] = field(default_factory=list)
+
+
+def _sorted_counts(counter: Counter[str]) -> dict[str, int]:
+    return dict(sorted(counter.items(), key=lambda item: (-item[1], item[0])))
+
+
+def assess_corpus(
+    mappings: Sequence[MappingIR],
+    *,
+    reusable_mappings: Sequence[MappingIR] = (),
+    packages: Sequence[PackageIR] = (),
+) -> tuple[list[AssessmentRecord], list[ConversionDiagnostic], CorpusAssessmentSummary]:
+    """Assess all mappings in an ODI corpus and emit corpus-level completeness findings."""
+    rm_index = ReusableMappingIndex(reusable_mappings)
+    records = [assess_mapping(m, reusable_mappings=reusable_mappings) for m in mappings]
+    all_diags: list[ConversionDiagnostic] = [d for r in records for d in r.diagnostics]
+
+    pkg_keys = {package_mapping_key(p) for p in packages}
+    mapping_keys = {mapping_package_key(m) for m in mappings if not m.is_reusable}
+
+    standalone_orphans: list[str] = []
+    packaged_count = 0
+    for m in mappings:
+        if m.is_reusable:
+            continue
+        is_packaged = bool((m.package_name or "").strip()) or mapping_package_key(m) in pkg_keys
+        if is_packaged:
+            packaged_count += 1
+        else:
+            standalone_orphans.append(m.artifact_id)
+            all_diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ASM-011",
+                    source_artifact=m.artifact_id,
+                    message=(
+                        f"Standalone mapping '{m.artifact_id}' is not invoked by any ingested "
+                        "ODI package (unscheduled orphan); confirm whether it is intentionally "
+                        "standalone, dead code, or missing its package XML export."
+                    ),
+                )
+            )
+
+    caller_counts = count_reusable_callers(mappings, rm_index)
+    unused_reusables: list[str] = []
+    for rm in reusable_mappings:
+        if caller_counts.get(rm.artifact_id.upper(), 0) == 0:
+            unused_reusables.append(rm.artifact_id)
+            all_diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ASM-010",
+                    source_artifact=rm.artifact_id,
+                    message=(
+                        f"Reusable mapping '{rm.artifact_id}' is not referenced by any mapping "
+                        "in the ingested corpus (unused reusable mapping); confirm whether it "
+                        "is dead code or missing its caller mapping XML export."
+                    ),
+                )
+            )
+
+    missing_references: list[MissingCorpusReference] = []
+    missing_package_mappings_count = 0
+    for pkg in packages:
+        if package_mapping_key(pkg) not in mapping_keys:
+            missing_package_mappings_count += 1
+            target_folder = pkg.mapping_folder_name or pkg.folder_name or "DEFAULT"
+            target_label = f"{target_folder}/{pkg.mapping_name}"
+            missing_references.append(
+                MissingCorpusReference(
+                    source_artifact=pkg.artifact_id,
+                    reference_kind="MISSING_PACKAGE_MAPPING",
+                    target=target_label,
+                )
+            )
+            all_diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-ASM-012",
+                    source_artifact=pkg.artifact_id,
+                    message=(
+                        f"Package '{pkg.artifact_id}' references mapping '{target_label}', "
+                        "which is absent from the ingested IR corpus."
+                    ),
+                )
+            )
+
+    missing_reusable_references_count = 0
+    for caller in (*mappings, *reusable_mappings):
+        for comp in caller.components:
+            if not is_reusable_component(comp):
+                continue
+            res = rm_index.resolve(comp, caller_mapping=caller)
+            if res.mapping is None:
+                missing_reusable_references_count += 1
+                target_label = (
+                    comp.reusable_mapping_name
+                    or comp.reusable_mapping_global_id
+                    or comp.reusable_mapping_id
+                    or comp.name
+                )
+                missing_references.append(
+                    MissingCorpusReference(
+                        source_artifact=caller.artifact_id,
+                        reference_kind="MISSING_REUSABLE_MAPPING",
+                        target=target_label,
+                        component_name=comp.name,
+                    )
+                )
+
+    comp_counter: Counter[str] = Counter()
+    for m in (*mappings, *reusable_mappings):
+        for comp in m.components:
+            comp_counter[comp.comp_type] += 1
+
+    route_counter: Counter[str] = Counter(r.route for r in records)
+    tier_counter: Counter[str] = Counter(r.complexity_tier for r in records)
+
+    missing_references_count = missing_package_mappings_count + missing_reusable_references_count
+    orphan_mappings_count = len(standalone_orphans) + len(unused_reusables)
+    if missing_references_count > 0:
+        completeness_status: CompletenessStatus = "INCOMPLETE"
+    elif orphan_mappings_count > 0:
+        completeness_status = "HAS_ORPHANS"
+    else:
+        completeness_status = "COMPLETE"
+
+    summary = CorpusAssessmentSummary(
+        completeness_status=completeness_status,
+        mappings_count=len(mappings),
+        packaged_mappings_count=packaged_count,
+        standalone_orphan_mappings_count=len(standalone_orphans),
+        reusable_mappings_count=len(reusable_mappings),
+        unused_reusable_mappings_count=len(unused_reusables),
+        packages_count=len(packages),
+        missing_package_mappings_count=missing_package_mappings_count,
+        missing_reusable_references_count=missing_reusable_references_count,
+        missing_references_count=missing_references_count,
+        orphan_mappings_count=orphan_mappings_count,
+        route_counts=_sorted_counts(route_counter),
+        tier_counts=_sorted_counts(tier_counter),
+        component_type_counts=_sorted_counts(comp_counter),
+        missing_references=missing_references,
+        standalone_orphan_mappings=standalone_orphans,
+        unused_reusable_mappings=unused_reusables,
+    )
+    return records, all_diags, summary

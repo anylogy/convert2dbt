@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from odi2dbt.analyze.complexity import assess_mapping
+from odi2dbt.analyze.complexity import assess_corpus, assess_mapping
 from odi2dbt.analyze.graph import build_component_graph
 from odi2dbt.analyze.reusable import ReusableMappingIndex, count_reusable_callers
 from odi2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir
@@ -727,10 +727,13 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
 def _cmd_assess(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
     ir_dir = Path(args.ir_dir).expanduser().resolve()
-    mappings, _ = _load_mappings_and_packages(ir_dir)
+    mappings, packages = _load_mappings_and_packages(ir_dir)
     reusables = _load_reusable_mappings(ir_dir)
-    records = [assess_mapping(m, reusable_mappings=reusables) for m in mappings]
-    all_diags = [d for r in records for d in r.diagnostics]
+    records, all_diags, summary = assess_corpus(
+        mappings,
+        reusable_mappings=reusables,
+        packages=packages,
+    )
 
     dbt_ver = detect_dbt_version()
     prompt_ver, prompt_hash = prompt_pack_metadata()
@@ -754,16 +757,26 @@ def _cmd_assess(args: argparse.Namespace) -> int:
         ledger.record_diagnostics(run_id, all_diags)
         ledger.finish_run(run_id, status="COMPLETED", latency_ms=_elapsed_ms(t0))
 
-    route_counts: dict[str, int] = {}
-    for r in records:
-        route_counts[r.route] = route_counts.get(r.route, 0) + 1
-
-    payload = {
+    payload: dict[str, Any] = {
         "run_id": run_id,
         "mappings_assessed": len(records),
-        "route_summary": route_counts,
+        "route_summary": summary.route_counts,
         "diagnostics_count": len(all_diags),
-        "errors_count": sum(r.error_count for r in records),
+        "errors_count": sum(1 for d in all_diags if d.severity == ErrorSeverity.ERROR),
+        "corpus_summary": {
+            "completeness_status": summary.completeness_status,
+            "mappings_count": summary.mappings_count,
+            "packaged_mappings_count": summary.packaged_mappings_count,
+            "standalone_orphan_mappings_count": summary.standalone_orphan_mappings_count,
+            "reusable_mappings_count": summary.reusable_mappings_count,
+            "unused_reusable_mappings_count": summary.unused_reusable_mappings_count,
+            "packages_count": summary.packages_count,
+            "missing_package_mappings_count": summary.missing_package_mappings_count,
+            "missing_reusable_references_count": summary.missing_reusable_references_count,
+            "missing_references_count": summary.missing_references_count,
+            "orphan_mappings_count": summary.orphan_mappings_count,
+        },
+        "component_types": summary.component_type_counts,
         "dormant_pending_approval": [
             {"mapping": r.mapping_name, "artifact": r.artifact_id, "route_if_not_skipped": r.active_route}
             for r in records
@@ -772,7 +785,32 @@ def _cmd_assess(args: argparse.Namespace) -> int:
         "assessments": [r.to_row() for r in records],
         "diagnostics": [d.to_row() for d in all_diags],
     }
-    print(format_output(payload, args.format, fields=_parse_fields(args.fields)))
+    if summary.missing_references:
+        payload["missing_references"] = [
+            {
+                "artifact": ref.source_artifact,
+                "component": ref.component_name or "-",
+                "target": ref.target,
+                "reason": ref.reference_kind,
+            }
+            for ref in summary.missing_references
+        ]
+    if summary.standalone_orphan_mappings:
+        payload["standalone_orphan_mappings"] = [
+            {"artifact": art_id} for art_id in summary.standalone_orphan_mappings
+        ]
+    if summary.unused_reusable_mappings:
+        payload["unused_reusable_mappings"] = [
+            {"artifact": art_id} for art_id in summary.unused_reusable_mappings
+        ]
+    print(
+        format_output(
+            payload,
+            args.format,
+            fields=_parse_fields(args.fields),
+            list_keys=("assessments",),
+        )
+    )
     return 0
 
 

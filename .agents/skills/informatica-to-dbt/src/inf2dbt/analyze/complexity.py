@@ -6,16 +6,21 @@ import json
 import math
 import re
 from collections import Counter
+from collections.abc import Sequence
 
 from inf2dbt.analyze.graph import MappingGraph, detect_stateful_local_variables
 from inf2dbt.models.diagnostics import ConversionDiagnostic
 from inf2dbt.models.ir import (
+    CompletenessStatus,
     ComplexityAssessment,
     ComplexityMetrics,
     ComplexityTier,
+    CorpusCompletenessSummary,
     MappingIR,
+    MissingWorkflowReference,
     NodeIR,
     RouteTarget,
+    WorkflowIR,
 )
 
 _STRING_LITERAL_RE = re.compile(r"'(?:''|[^'])*'")
@@ -487,12 +492,182 @@ def assess_mapping(
     return assessment, diagnostics
 
 
+def _sorted_counts(counter: Counter[str]) -> dict[str, int]:
+    return dict(sorted(counter.items(), key=lambda item: (-item[1], item[0])))
+
+
+def summarize_corpus(
+    mappings: Sequence[MappingIR],
+    workflows: Sequence[WorkflowIR],
+    assessments: Sequence[ComplexityAssessment] | None = None,
+) -> tuple[CorpusCompletenessSummary, list[ConversionDiagnostic]]:
+    """Cross-check workflow session references against mappings and compute estate stats."""
+    diagnostics: list[ConversionDiagnostic] = []
+
+    mappings_by_key: dict[tuple[str, str], list[MappingIR]] = {}
+    mapping_folders_by_name: dict[str, set[str]] = {}
+    for mapping in mappings:
+        mappings_by_key.setdefault((mapping.folder_name, mapping.mapping_name), []).append(mapping)
+        mapping_folders_by_name.setdefault(mapping.mapping_name, set()).add(mapping.folder_name)
+
+    invoked_artifact_ids: set[str] = set()
+    missing_references: list[MissingWorkflowReference] = []
+    session_tasks_count = 0
+    missing_session_definitions_count = 0
+    missing_mappings_count = 0
+
+    for wf in workflows:
+        for task in wf.tasks:
+            if task.task_type.strip().lower() != "session":
+                continue
+            session_tasks_count += 1
+            ref_mapping = (task.mapping_name or "").strip()
+            ref_session = (task.session_name or task.instance_name or "").strip() or None
+            if not ref_mapping:
+                missing_session_definitions_count += 1
+                missing_references.append(
+                    MissingWorkflowReference(
+                        workflow_artifact_id=wf.artifact_id,
+                        workflow_name=wf.workflow_name,
+                        folder_name=wf.folder_name,
+                        task_instance_name=task.instance_name,
+                        session_name=ref_session,
+                        mapping_name=None,
+                        reason="MISSING_SESSION_DEFINITION",
+                    )
+                )
+                diagnostics.append(
+                    ConversionDiagnostic.from_code(
+                        "INF-ASM-010",
+                        source_artifact=wf.artifact_id,
+                        node_name=task.instance_name,
+                        message=(
+                            f"Workflow '{wf.workflow_name}' session task '{task.instance_name}' "
+                            f"(session '{ref_session or task.instance_name}') has no matching "
+                            "SESSION definition in the ingested export; mapping reference cannot "
+                            "be resolved and convert will fail closed (INF-DAG-002)."
+                        ),
+                    )
+                )
+                continue
+
+            candidates = mappings_by_key.get((wf.folder_name, ref_mapping), [])
+            if not candidates:
+                missing_mappings_count += 1
+                missing_references.append(
+                    MissingWorkflowReference(
+                        workflow_artifact_id=wf.artifact_id,
+                        workflow_name=wf.workflow_name,
+                        folder_name=wf.folder_name,
+                        task_instance_name=task.instance_name,
+                        session_name=ref_session,
+                        mapping_name=ref_mapping,
+                        reason="MISSING_MAPPING",
+                    )
+                )
+                other_folders = sorted(
+                    mapping_folders_by_name.get(ref_mapping, set()) - {wf.folder_name}
+                )
+                other_hint = (
+                    f" (same-named mapping exists in folder(s): {', '.join(other_folders)})"
+                    if other_folders
+                    else ""
+                )
+                diagnostics.append(
+                    ConversionDiagnostic.from_code(
+                        "INF-ASM-011",
+                        source_artifact=wf.artifact_id,
+                        node_name=task.instance_name,
+                        message=(
+                            f"Workflow '{wf.workflow_name}' session task '{task.instance_name}' "
+                            f"references mapping '{wf.folder_name}/{ref_mapping}', which is absent "
+                            f"from the ingested IR corpus{other_hint}; re-export the missing "
+                            "mapping or convert will fail closed (INF-DAG-002)."
+                        ),
+                    )
+                )
+                continue
+
+            task_session_keys = {
+                k
+                for k in (
+                    task.session_name,
+                    task.instance_name,
+                    f"{wf.workflow_name}.{task.session_name}" if task.session_name else None,
+                    f"{wf.workflow_name}.{task.instance_name}",
+                )
+                if k
+            }
+            matched = [
+                m
+                for m in candidates
+                if m.session_name is None or m.session_name in task_session_keys
+            ]
+            for m in matched or candidates:
+                invoked_artifact_ids.add(m.artifact_id)
+
+    orphan_mappings: list[str] = []
+    for mapping in mappings:
+        if mapping.artifact_id not in invoked_artifact_ids:
+            orphan_mappings.append(mapping.artifact_id)
+            diagnostics.append(
+                ConversionDiagnostic.from_code(
+                    "INF-ASM-012",
+                    source_artifact=mapping.artifact_id,
+                    message=(
+                        f"Mapping '{mapping.artifact_id}' is not invoked by any ingested workflow "
+                        "(unscheduled orphan); confirm whether it is dead code or missing its "
+                        "workflow XML export."
+                    ),
+                )
+            )
+
+    transformation_counter: Counter[str] = Counter()
+    for mapping in mappings:
+        for node in mapping.nodes:
+            if node.node_type in ("Source Definition", "Target Definition"):
+                continue
+            transformation_counter[node.node_type] += 1
+
+    route_counter: Counter[str] = Counter()
+    complexity_counter: Counter[str] = Counter()
+    for assessment in assessments or ():
+        route_counter[assessment.route] += 1
+        complexity_counter[assessment.complexity] += 1
+
+    missing_references_count = missing_session_definitions_count + missing_mappings_count
+    if missing_references_count > 0:
+        completeness_status: CompletenessStatus = "INCOMPLETE"
+    elif orphan_mappings:
+        completeness_status = "HAS_ORPHANS"
+    else:
+        completeness_status = "COMPLETE"
+
+    summary = CorpusCompletenessSummary(
+        completeness_status=completeness_status,
+        workflows_count=len(workflows),
+        mappings_count=len(mappings),
+        session_tasks_count=session_tasks_count,
+        missing_session_definitions_count=missing_session_definitions_count,
+        missing_mappings_count=missing_mappings_count,
+        missing_references_count=missing_references_count,
+        orphan_mappings_count=len(orphan_mappings),
+        missing_references=missing_references,
+        orphan_mappings=orphan_mappings,
+        route_counts=_sorted_counts(route_counter),
+        complexity_counts=_sorted_counts(complexity_counter),
+        transformation_type_counts=_sorted_counts(transformation_counter),
+    )
+    return summary, diagnostics
+
+
 def assess_corpus(
     mappings: list[MappingIR],
     *,
     max_tokens: int = 16000,
+    workflows: Sequence[WorkflowIR] | None = None,
 ) -> tuple[list[ComplexityAssessment], list[ConversionDiagnostic]]:
-    """Assess a list of MappingIR objects, detecting cross-mapping shared sequences."""
+    """Assess a list of MappingIR objects, detecting shared sequences and corpus completeness."""
     seq_usage: Counter[str] = Counter()
     for mapping in mappings:
         seen_in_mapping: set[str] = set()
@@ -515,5 +690,9 @@ def assess_corpus(
         )
         assessments.append(assessment)
         diagnostics.extend(diags)
+
+    if workflows is not None:
+        _, completeness_diags = summarize_corpus(mappings, workflows, assessments)
+        diagnostics.extend(completeness_diags)
 
     return assessments, diagnostics

@@ -60,7 +60,7 @@ def format_markdown(payload: dict[str, Any]) -> str:
         if isinstance(val, list) and (not val or isinstance(val[0], Mapping)):
             sections.append(f"### {key}\n\n{_render_markdown_table(val)}")
         elif isinstance(val, Mapping):
-            kv = "\n".join(f"- **{k}**: `{v}`" for k, v in val.items())
+            kv = "\n".join(f"- **{k}**: `{v}`" for k, v in val.items()) if val else "_None._"
             sections.append(f"### {key}\n\n{kv}")
         else:
             scalar_lines.append(f"- **{key}**: `{val}`")

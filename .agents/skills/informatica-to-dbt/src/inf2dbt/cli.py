@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from inf2dbt.analyze.complexity import assess_corpus, estimate_pruned_tokens
+from inf2dbt.analyze.complexity import assess_corpus, estimate_pruned_tokens, summarize_corpus
 from inf2dbt.analyze.graph import detect_stateful_local_variables
 from inf2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir, prune_mapping_ir
 from inf2dbt.convert.cosmos_emitter import (
@@ -730,8 +730,10 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
 def _cmd_assess(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
     ir_dir = Path(args.ir_dir)
-    mappings, _workflows = load_ir_directory(ir_dir)
-    assessments, diagnostics = assess_corpus(mappings, max_tokens=args.max_tokens)
+    mappings, workflows = load_ir_directory(ir_dir)
+    assessments, mapping_diagnostics = assess_corpus(mappings, max_tokens=args.max_tokens)
+    summary, completeness_diagnostics = summarize_corpus(mappings, workflows, assessments)
+    diagnostics = [*mapping_diagnostics, *completeness_diagnostics]
 
     dbt_ver = detect_dbt_version()
     prompt_ver, prompt_hash = prompt_pack_metadata()
@@ -754,11 +756,44 @@ def _cmd_assess(args: argparse.Namespace) -> int:
     fields = parse_fields(args.fields) or _DEFAULT_ASSESS_FIELDS
     rows = project_rows([_assessment_to_row(a) for a in assessments], fields)
 
+    corpus_summary_dict: dict[str, Any] = {
+        "completeness_status": summary.completeness_status,
+        "workflows_count": summary.workflows_count,
+        "mappings_count": summary.mappings_count,
+        "session_tasks_count": summary.session_tasks_count,
+        "missing_session_definitions_count": summary.missing_session_definitions_count,
+        "missing_mappings_count": summary.missing_mappings_count,
+        "missing_references_count": summary.missing_references_count,
+        "orphan_mappings_count": summary.orphan_mappings_count,
+        "diagnostics_count": len(diagnostics),
+        "errors_count": sum(1 for d in diagnostics if d.severity == ErrorSeverity.ERROR),
+    }
+
     payload: dict[str, Any] = {
         "assessments": rows,
+        "corpus_summary": corpus_summary_dict,
+        "route_summary": summary.route_counts,
+        "transformation_types": summary.transformation_type_counts,
     }
+    if summary.missing_references:
+        payload["missing_references"] = [
+            {
+                "workflow": ref.workflow_artifact_id,
+                "task": ref.task_instance_name,
+                "session": ref.session_name or "-",
+                "mapping": ref.mapping_name or "-",
+                "reason": ref.reason,
+            }
+            for ref in summary.missing_references
+        ]
+    if summary.orphan_mappings:
+        payload["orphan_mappings"] = [
+            {"artifact": art_id} for art_id in summary.orphan_mappings
+        ]
     if args.include_diagnostics and diagnostics:
         payload["diagnostics"] = [_diagnostic_to_row(d) for d in diagnostics]
+    elif completeness_diagnostics:
+        payload["diagnostics"] = [_diagnostic_to_row(d) for d in completeness_diagnostics]
 
     fmt: OutputFormat = args.format
     print(format_output(payload, fmt=fmt))

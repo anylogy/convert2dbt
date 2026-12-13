@@ -16,6 +16,7 @@ CanonicalPortType = Literal[
 ]
 
 ActivityStatus = Literal["ACTIVE", "DORMANT", "UNKNOWN"]
+CompletenessStatus = Literal["COMPLETE", "HAS_ORPHANS", "INCOMPLETE"]
 ComplexityTier = Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
 RouteTarget = Literal[
     "DETERMINISTIC",
@@ -241,3 +242,29 @@ class ComplexityAssessment(BaseModel):
     metrics: ComplexityMetrics = Field(default_factory=ComplexityMetrics)
     execution_count_12m: int | None = None
     last_executed_at: str | None = None
+
+
+class MissingWorkflowReference(BaseModel):
+    workflow_artifact_id: str
+    workflow_name: str
+    folder_name: str
+    task_instance_name: str
+    session_name: str | None = None
+    mapping_name: str | None = None
+    reason: Literal["MISSING_SESSION_DEFINITION", "MISSING_MAPPING"]
+
+
+class CorpusCompletenessSummary(BaseModel):
+    completeness_status: CompletenessStatus = "COMPLETE"
+    workflows_count: int = 0
+    mappings_count: int = 0
+    session_tasks_count: int = 0
+    missing_session_definitions_count: int = 0
+    missing_mappings_count: int = 0
+    missing_references_count: int = 0
+    orphan_mappings_count: int = 0
+    missing_references: list[MissingWorkflowReference] = Field(default_factory=list)
+    orphan_mappings: list[str] = Field(default_factory=list)
+    route_counts: dict[str, int] = Field(default_factory=dict)
+    complexity_counts: dict[str, int] = Field(default_factory=dict)
+    transformation_type_counts: dict[str, int] = Field(default_factory=dict)

@@ -617,6 +617,39 @@ def normalize_bundles(
                 )
         mapplet_resolved.append(current)
 
+    reusable_sessions_by_folder: dict[str, dict[str, set[str]]] = {}
+    for fname, cat in global_folders.items():
+        smap = reusable_sessions_by_folder.setdefault(fname, {})
+        for sess in cat.sessions:
+            if sess.workflow_name is None and sess.mapping_name:
+                smap.setdefault(sess.session_name, set()).add(sess.mapping_name)
+
+    resolved_workflows: list[WorkflowIR] = []
+    for wf in all_workflows:
+        folder_reusable = reusable_sessions_by_folder.get(wf.folder_name, {})
+        if not folder_reusable:
+            resolved_workflows.append(wf)
+            continue
+        changed = False
+        new_tasks = []
+        for task in wf.tasks:
+            if (
+                task.task_type.strip().lower() == "session"
+                and not (task.mapping_name or "").strip()
+            ):
+                candidates = folder_reusable.get(task.session_name or "") or folder_reusable.get(
+                    task.instance_name
+                )
+                if candidates and len(candidates) == 1:
+                    new_tasks.append(
+                        task.model_copy(update={"mapping_name": next(iter(candidates))})
+                    )
+                    changed = True
+                    continue
+            new_tasks.append(task)
+        resolved_workflows.append(wf.model_copy(update={"tasks": new_tasks}) if changed else wf)
+    all_workflows = resolved_workflows
+
     wf_registry = NameRegistry(namespace="workflow", case_sensitive=True)
     for idx, wf in enumerate(all_workflows):
         wf_registry.register(
