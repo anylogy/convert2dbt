@@ -1919,26 +1919,32 @@ class DeterministicOdiEngine:
         members = [c for c in self._m.components if c.owner_component == comp.name]
         if not members:
             flow = self._single_input(low, comp)
-            if flow is not None:
-                self._passthrough(low, comp, flow, "ds", f"select * from {flow.relation}")
-            return
-        member_names = {c.name for c in members}
-        sinks = [
-            c.name
-            for c in members
-            if not any(cn.from_comp == c.name and cn.to_comp in member_names for cn in self._m.connections)
-        ]
-        if len(sinks) != 1:
-            self._lower_blocked(
-                low, comp, f"dataset members end in {len(sinks)} outputs ({sorted(sinks)}); ODI would cross join them"
-            )
-            return
-        flow = low.flows.get(sinks[0])
-        if flow is None:
-            self._lower_blocked(low, comp, f"dataset output {sinks[0]} could not be converted")
-            return
+            if flow is None:
+                return
+        else:
+            member_names = {c.name for c in members}
+            sinks = [
+                c.name
+                for c in members
+                if not any(
+                    cn.from_comp == c.name and cn.to_comp in member_names
+                    for cn in self._m.connections
+                )
+            ]
+            if len(sinks) != 1:
+                self._lower_blocked(
+                    low,
+                    comp,
+                    f"dataset members end in {len(sinks)} outputs ({sorted(sinks)}); ODI would cross join them",
+                )
+                return
+            flow = low.flows.get(sinks[0])
+            if flow is None:
+                self._lower_blocked(low, comp, f"dataset output {sinks[0]} could not be converted")
+                return
         body = f"select * from {flow.relation}"
-        if (comp.properties.get("FILTER_CONDITION") or "").strip():
+        raw_cond, parsed_cond, _refs = property_expression_parts(comp, "FILTER_CONDITION")
+        if (raw_cond or parsed_cond or "").strip():
             body += f"\nwhere {self._translate_prop(comp, 'FILTER_CONDITION', flow.scope()).sql}"
         self._passthrough(low, comp, flow, "ds", body)
 
@@ -3022,6 +3028,9 @@ class DeterministicOdiEngine:
             target_dialect=self._tgt,
             source_artifact=self._m.artifact_id,
             provenance_header=self._prov_header,
+            mapping=self._m,
+            is_incremental=(pm.materialization in ("incremental", UNRESOLVED_MATERIALIZATION)),
+            overrides=self._cfg.overrides,
         )
         self._diags.extend(model_tests.diagnostics)
         self._extra_files.extend(model_tests.singular_tests)

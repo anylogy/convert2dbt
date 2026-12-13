@@ -6611,8 +6611,8 @@ def _generate_target_branch_sql(
     covered_pre_post: set[str] | None = None,
     reported_pre_post_keys: set[tuple[str, str]] | None = None,
     mapplet_plans: Mapping[str, _ResolvedMappletPlan] | None = None,
-) -> str:
-    """Generate a complete dbt-core v1 CTE SQL model for one Target Definition branch."""
+) -> tuple[str, str]:
+    """Generate a dbt-core v1 CTE SQL model and its resolved materialization for one target."""
     tf = typeflow if typeflow is not None else MappingTypeFlow.for_mapping(mapping, target_dialect)
     graph = MappingGraph.from_mapping(mapping)
     topo_order, _ = graph.topological_order()
@@ -6904,19 +6904,22 @@ def _generate_target_branch_sql(
         anti_join_cte = "ins_src"
         while anti_join_cte in used_names:
             anti_join_cte += "_"
-    return render_template(
-        "cte_model.sql.j2",
-        materialization=write_mode.materialization,
-        unique_key=write_mode.unique_key,
-        merge_update_columns=write_mode.merge_update_columns,
-        anti_join_keys=write_mode.anti_join_keys,
-        anti_join_cte=anti_join_cte,
-        anti_join_columns=[_sql_ident(p.name) for p in target_node.ports],
-        write_mode_warnings=write_mode.warnings,
-        tags=proposed.tags,
-        ctes=ctes,
-        final_projections=final_projections,
-        final_from=final_from,
+    return (
+        render_template(
+            "cte_model.sql.j2",
+            materialization=write_mode.materialization,
+            unique_key=write_mode.unique_key,
+            merge_update_columns=write_mode.merge_update_columns,
+            anti_join_keys=write_mode.anti_join_keys,
+            anti_join_cte=anti_join_cte,
+            anti_join_columns=[_sql_ident(p.name) for p in target_node.ports],
+            write_mode_warnings=write_mode.warnings,
+            tags=proposed.tags,
+            ctes=ctes,
+            final_projections=final_projections,
+            final_from=final_from,
+        ),
+        write_mode.materialization,
     )
 
 
@@ -7501,7 +7504,7 @@ class DeterministicConversionEngine:
             if tgt_node is None:
                 continue
 
-            sql_body = _generate_target_branch_sql(
+            sql_body, effective_materialization = _generate_target_branch_sql(
                 mapping_ir,
                 tgt_node,
                 pm,
@@ -7539,7 +7542,10 @@ class DeterministicConversionEngine:
                 if (tf.key_type or "").upper() == "PRIMARY KEY"
             ]
             accepted_values_by_col = extract_target_accepted_values(
-                mapping_ir, tgt_node, target_dialect=dialect
+                mapping_ir,
+                tgt_node,
+                target_dialect=dialect,
+                is_incremental=(effective_materialization == "incremental"),
             )
             cols_spec: list[dict[str, Any]] = []
             for tf in tgt_node.ports:

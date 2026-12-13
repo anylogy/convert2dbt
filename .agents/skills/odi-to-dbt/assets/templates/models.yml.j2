@@ -43,7 +43,14 @@ models:
 {% for tname, targs in t.items() %}
           - {{ tname | dbt_yaml_name }}:
 {% for arg_k, arg_v in targs.items() %}
+{% if arg_v is mapping %}
+              {{ arg_k | dbt_yaml_name }}:
+{% for sub_k, sub_v in arg_v.items() %}
+                {{ sub_k | dbt_yaml_name }}: {{ sub_v | dbt_test_arg(sub_k) }}
+{% endfor %}
+{% else %}
               {{ arg_k | dbt_yaml_name }}: {{ arg_v | dbt_test_arg(arg_k) }}
+{% endif %}
 {% endfor %}
 {% endfor %}
 {% endif %}

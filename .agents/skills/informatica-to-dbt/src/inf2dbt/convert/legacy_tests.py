@@ -1,8 +1,9 @@
-"""Generate dbt schema and singular tests from Informatica legacy constraints (Issue #24).
+"""Generate dbt schema and singular tests from Informatica legacy constraints (Issues #24, #6).
 
 Covers:
 1. `accepted_values` column data_tests derived from Filter and Router literal equality /
-   IN predicates along verified pass-through port lineage to each mart target column.
+   IN predicates and closed DECODE/CASE expressions along verified pass-through port
+   lineage to each mart target column (with `severity: warn` on incremental targets).
 2. Router `DEFAULT1` reject-branch discovery (both routed quarantine/reject mart models
    and unrouted `DEFAULT1` branches) for singular dbt test emission (`tests/.../*.sql`).
 """
@@ -88,6 +89,14 @@ class LiteralConstraint:
 
 
 @dataclass(frozen=True)
+class ClosedExprConstraint:
+    """Statically proven literal domain of a closed CASE/DECODE expression."""
+
+    constraint: LiteralConstraint
+    can_be_null: bool = False
+
+
+@dataclass(frozen=True)
 class RouterDefaultPlan:
     """Router DEFAULT1 singular-test plan for one mapping's converted mart models."""
 
@@ -139,6 +148,125 @@ def _extract_literal(
             if _INT_LITERAL_RE.fullmatch(raw):
                 return ("numeric", -int(raw))
     return None
+
+
+def _collect_closed_case_branches(
+    node: exp.Expression,
+    *,
+    target_dialect: str,
+) -> tuple[Literal["string", "numeric"] | None, set[str | int], bool] | None:
+    """Collect constant literal outcomes from a closed CASE/DECODE tree (NULL allowed)."""
+    cur = _unwrap_paren(node)
+    if isinstance(cur, exp.Null):
+        return (None, set(), True)
+
+    branch_nodes: list[exp.Expression] = []
+    can_be_null = False
+    if isinstance(cur, exp.Case):
+        ifs = cur.args.get("ifs") or []
+        if not ifs:
+            return None
+        for if_node in ifs:
+            true_expr = if_node.args.get("true")
+            if true_expr is None:
+                return None
+            branch_nodes.append(true_expr)
+        default_expr = cur.args.get("default")
+        if default_expr is None:
+            can_be_null = True
+        else:
+            branch_nodes.append(default_expr)
+    elif isinstance(cur, exp.DecodeCase):
+        args = list(cur.expressions)
+        if len(args) < 3:
+            return None
+        rest = args[1:]
+        if len(rest) % 2 == 1:
+            pairs = rest[:-1]
+            default_expr = rest[-1]
+        else:
+            pairs = rest
+            default_expr = None
+        for idx in range(0, len(pairs), 2):
+            branch_nodes.append(pairs[idx + 1])
+        if default_expr is None:
+            can_be_null = True
+        else:
+            branch_nodes.append(default_expr)
+    else:
+        lit = _extract_literal(cur, target_dialect=target_dialect)
+        if lit is None:
+            return None
+        return (lit[0], {lit[1]}, False)
+
+    kind: Literal["string", "numeric"] | None = None
+    vals: set[str | int] = set()
+    for branch in branch_nodes:
+        sub = _collect_closed_case_branches(branch, target_dialect=target_dialect)
+        if sub is None:
+            return None
+        sub_kind, sub_vals, sub_null = sub
+        can_be_null = can_be_null or sub_null
+        if sub_kind is not None:
+            if kind is not None and kind != sub_kind:
+                return None
+            kind = sub_kind
+            vals.update(sub_vals)
+    return (kind, vals, can_be_null)
+
+
+def extract_closed_expr_constraint(
+    raw_expr: str,
+    *,
+    target_dialect: str = "postgres",
+) -> ClosedExprConstraint | None:
+    """Extract a proven literal domain from a closed Informatica CASE/DECODE expression.
+
+    Returns None unless the top-level expression lowers to CASE/DECODE and every branch
+    evaluates to NULL or a safe constant literal of one consistent type (string or int),
+    with at least one non-NULL literal.
+    """
+    if not raw_expr or not raw_expr.strip():
+        return None
+    res = translate_expression(raw_expr, target_dialect="postgres")
+    if has_todo_marker(res.sql) or any(
+        d.severity == ErrorSeverity.ERROR for d in res.diagnostics
+    ):
+        return None
+    masked = _JINJA_EXPR_RE.sub(_PARAM_SENTINEL, res.sql).strip()
+    if not masked:
+        return None
+    try:
+        parsed = sqlglot.parse_one(masked, read="postgres")
+    except (ParseError, TokenError):
+        return None
+    top = _unwrap_paren(parsed)
+    if not isinstance(top, (exp.Case, exp.DecodeCase)):
+        return None
+    collected = _collect_closed_case_branches(top, target_dialect=target_dialect)
+    if collected is None:
+        return None
+    kind, vals, can_be_null = collected
+    if kind is None or not vals:
+        return None
+    return ClosedExprConstraint(
+        constraint=LiteralConstraint(kind=kind, values=tuple(sorted(vals))),
+        can_be_null=can_be_null,
+    )
+
+
+def _build_accepted_values_test(
+    constraint: LiteralConstraint,
+    *,
+    severity_warn: bool = False,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {"values": list(constraint.values)}
+    if constraint.kind == "numeric":
+        args["quote"] = False
+    spec: dict[str, Any] = {"arguments": args}
+    if severity_warn:
+        spec["config"] = {"severity": "warn"}
+    return {"accepted_values": spec}
 
 
 def _intersect_constraints(
@@ -287,11 +415,15 @@ def _resolve_router_input_port(router_node: NodeIR, out_port: PortIR) -> str | N
     return input_ports.get(out_port.name.rstrip("0123456789").lower())
 
 
-def _resolve_expression_identity_input(expr_node: NodeIR, port: PortIR) -> str | None:
-    """If an Expression port is an exact pass-through of one input port, return that input name."""
+def _resolve_expression_port(
+    expr_node: NodeIR,
+    port: PortIR,
+) -> tuple[Literal["input", "expr"], str, bool] | None:
+    """Resolve an Expression port through local-variable pass-throughs to an input or expression."""
     ports_by_lower = {p.name.lower(): p for p in expr_node.ports}
     cur = port
     visited: set[str] = set()
+    saw_default = False
     while True:
         key = cur.name.lower()
         if key in visited:
@@ -300,10 +432,11 @@ def _resolve_expression_identity_input(expr_node: NodeIR, port: PortIR) -> str |
 
         raw_expr = (cur.expression or "").strip()
         if cur.port_type in ("INPUT", "INPUT/OUTPUT") and not raw_expr:
-            return cur.name
+            return ("input", cur.name, saw_default or _has_active_default(cur))
         if cur.port_type not in ("OUTPUT", "LOCAL VARIABLE") or not raw_expr:
             return None
 
+        saw_default = saw_default or _has_active_default(cur)
         cleaned = re.sub(r"--[^\n]*", "", raw_expr)
         cleaned = re.sub(r"/\*.*?\*/", "", cleaned, flags=re.DOTALL).strip()
         while cleaned.startswith("(") and cleaned.endswith(")"):
@@ -312,12 +445,24 @@ def _resolve_expression_identity_input(expr_node: NodeIR, port: PortIR) -> str |
                 cleaned = inner
             else:
                 break
-        if not _SIMPLE_IDENT_RE.fullmatch(cleaned):
-            return None
-        ref_port = ports_by_lower.get(cleaned.lower())
-        if ref_port is None:
-            return None
-        cur = ref_port
+        if _SIMPLE_IDENT_RE.fullmatch(cleaned):
+            ref_port = ports_by_lower.get(cleaned.lower())
+            if ref_port is None:
+                return None
+            cur = ref_port
+            continue
+        return ("expr", raw_expr, saw_default)
+
+
+def _has_target_post_sql(mapping: MappingIR, target_node: NodeIR) -> bool:
+    for key, val in target_node.attributes.items():
+        if key.strip().lower() == "post sql" and (val or "").strip():
+            return True
+    sess_attrs = mapping.session_overrides.get(target_node.instance_name) or {}
+    for key, val in sess_attrs.items():
+        if key.strip().lower() == "post sql" and (val or "").strip():
+            return True
+    return False
 
 
 def _is_nullable_joiner_port(joiner_node: NodeIR, port: PortIR) -> bool:
@@ -349,14 +494,21 @@ def extract_target_accepted_values(
     target_node: NodeIR,
     *,
     target_dialect: str,
+    is_incremental: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Return `{target_port_name: accepted_values_test_dict}` for one Target Definition.
 
     Traces exact pass-through port lineage backwards from each `<TARGETFIELD>` through
-    Filter, Router, Expression, Sorter, Rank, Aggregator (GROUPBY), Joiner, Update Strategy,
-    and Union transformations so renamed columns are tracked accurately and mutated/unconstrained
-    columns never receive false `accepted_values` tests.
+    Filter, Router, Expression (including closed DECODE/CASE expressions), Sorter, Rank,
+    Aggregator (GROUPBY or closed DECODE/CASE), Joiner (non-outer-nullable sides only),
+    Update Strategy, and Union transformations so renamed columns are tracked accurately and
+    mutated, outer-nullable, or unconstrained columns never receive false tests.
+    On `is_incremental=True` targets, emits `config: {severity: warn}` so pre-existing
+    historical rows surface as warnings without breaking incremental builds.
     """
+    if _has_target_post_sql(mapping, target_node):
+        return {}
+
     nodes_by_name = {n.instance_name: n for n in mapping.nodes}
     incoming_all: dict[str, dict[str, list[tuple[str, str]]]] = {}
     for conn in mapping.connectors:
@@ -381,8 +533,17 @@ def extract_target_accepted_values(
                 if parsed:
                     router_constraints[(node.instance_name, grp)] = parsed
 
-    if not filter_constraints and not router_constraints:
-        return {}
+    closed_expr_cache: dict[tuple[str, str], ClosedExprConstraint | None] = {}
+
+    def _cached_closed_expr(
+        inst_name: str, port_key: str, raw_expr: str
+    ) -> ClosedExprConstraint | None:
+        cache_key = (inst_name, port_key)
+        if cache_key not in closed_expr_cache:
+            closed_expr_cache[cache_key] = extract_closed_expr_constraint(
+                raw_expr, target_dialect=target_dialect
+            )
+        return closed_expr_cache[cache_key]
 
     def _combine_and(
         first: LiteralConstraint | None,
@@ -470,14 +631,19 @@ def extract_target_accepted_values(
         if ntype == "Expression":
             if port is None:
                 return None
-            in_name = _resolve_expression_identity_input(node, port)
-            if in_name is None:
+            resolved = _resolve_expression_port(node, port)
+            if resolved is None:
                 return None
-            in_port = ports_by_lower.get(in_name.lower())
-            next_default = has_downstream_default or (
-                in_port is not None and _has_active_default(in_port)
-            )
-            preds = incoming_all.get(inst_name, {}).get(in_name.lower(), [])
+            res_kind, res_val, saw_default = resolved
+            if res_kind == "expr":
+                closed = _cached_closed_expr(inst_name, port.name.lower(), res_val)
+                if closed is None:
+                    return None
+                if saw_default or (has_downstream_default and closed.can_be_null):
+                    return None
+                return closed.constraint
+            next_default = has_downstream_default or saw_default
+            preds = incoming_all.get(inst_name, {}).get(res_val.lower(), [])
             if len(preds) != 1:
                 return None
             return _trace_port(
@@ -505,9 +671,31 @@ def extract_target_accepted_values(
             )
 
         if ntype == "Aggregator":
-            if port is None or (port.expression_type or "").upper() != "GROUPBY":
+            if port is None:
                 return None
-            if (port.expression or "").strip():
+            raw_expr = (port.expression or "").strip()
+            if raw_expr:
+                closed = _cached_closed_expr(inst_name, port.name.lower(), raw_expr)
+                if closed is not None:
+                    if _has_active_default(port) or (
+                        has_downstream_default and closed.can_be_null
+                    ):
+                        return None
+                    return closed.constraint
+                if (port.expression_type or "").upper() == "GROUPBY":
+                    resolved = _resolve_expression_port(node, port)
+                    if resolved is not None and resolved[0] == "input":
+                        next_default = has_downstream_default or resolved[2]
+                        preds = incoming_all.get(inst_name, {}).get(resolved[1].lower(), [])
+                        if len(preds) == 1:
+                            return _trace_port(
+                                preds[0][0],
+                                preds[0][1],
+                                has_downstream_default=next_default,
+                                visiting=visiting,
+                            )
+                return None
+            if (port.expression_type or "").upper() != "GROUPBY":
                 return None
             next_default = has_downstream_default or _has_active_default(port)
             preds = incoming_all.get(inst_name, {}).get(port_name.lower(), [])
@@ -521,9 +709,7 @@ def extract_target_accepted_values(
             )
 
         if ntype == "Joiner":
-            if port is None:
-                return None
-            if _is_nullable_joiner_port(node, port) and has_downstream_default:
+            if port is None or _is_nullable_joiner_port(node, port):
                 return None
             next_default = has_downstream_default or _has_active_default(port)
             preds = incoming_all.get(inst_name, {}).get(port_name.lower(), [])
@@ -606,16 +792,9 @@ def extract_target_accepted_values(
             continue
         if not _is_compatible_target_type(tfield.datatype, constraint.kind):
             continue
-        if constraint.kind == "string":
-            results[tfield.name] = {
-                "accepted_values": {"arguments": {"values": list(constraint.values)}}
-            }
-        else:
-            results[tfield.name] = {
-                "accepted_values": {
-                    "arguments": {"values": list(constraint.values), "quote": False}
-                }
-            }
+        results[tfield.name] = _build_accepted_values_test(
+            constraint, severity_warn=is_incremental
+        )
     return results
 
 
