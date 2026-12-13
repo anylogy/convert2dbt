@@ -14,6 +14,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `INF-ING-003` | WARNING | Unresolved cross-folder SHORTCUT target. |
 | `INF-ING-004` | INFO | Dormant mapping flagged via execution log audit (SKIP_DORMANT). |
 | `INF-ING-005` | ERROR | PowerCenter XML file rejected: unreadable, oversized, malformed, or not a PowerCenter export. |
+| `INF-ING-020` | WARNING | Embedded UTF-8 BOM or cp1252 BOM mojibake stripped from XML attribute values. |
 
 ## Analysis
 
@@ -22,6 +23,9 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `INF-ANA-001` | WARNING | Pruned IR exceeded max_input_tokens and requires topological chunking. |
 | `INF-ANA-002` | WARNING | Conflicting session overrides detected across multiple sessions calling one mapping. |
 | `INF-ANA-003` | INFO | Non-SQL / fixed-width / procedural mediation mapping routed to OFFLOAD_ETL. |
+| `INF-ASM-010` | ERROR | Workflow session task has no matching SESSION definition in the ingested export; mapping reference cannot be resolved. |
+| `INF-ASM-011` | ERROR | Workflow session references a mapping absent from the ingested IR corpus. |
+| `INF-ASM-012` | WARNING | Unscheduled orphan mapping is not invoked by any ingested workflow. |
 
 ## Parsing
 
@@ -55,6 +59,9 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `INF-GEN-021` | ERROR | Two artifacts emit the same file path with different content. |
 | `INF-GEN-022` | ERROR | A mapping named by the proposal is missing or ambiguous in the proposal folder. |
 | `INF-GEN-023` | ERROR | A mapping runs in several sessions with conflicting overrides; select one session. |
+| `INF-SED-001` | INFO | Delimited flat-file Lookup scaffolded as a dbt seed under seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed. |
+| `INF-SED-002` | ERROR | Flat-file Lookup cannot be scaffolded as a dbt seed (fixed-width, VSAM, SQL override, indirect file list, unsupported delimiter/format, or missing ports); route to OFFLOAD_ETL or review. |
+| `INF-SED-003` | INFO | Existing user-supplied seed CSV preserved without overwriting. |
 
 ## Validation
 
