@@ -56,6 +56,7 @@ class WriteSummary:
     written: list[Path] = field(default_factory=list)
     unchanged: list[Path] = field(default_factory=list)
     skipped_human_edits: list[Path] = field(default_factory=list)
+    preserved_seeds: list[Path] = field(default_factory=list)
     diagnostics: list[ConversionDiagnostic] = field(default_factory=list)
 
 
@@ -493,7 +494,7 @@ def merge_with_existing_project_files(
                 merged[rel_path] = eq
             continue
 
-        if kind not in ("project_yml", "selectors_yml", "sources_yml", "schema_yml"):
+        if kind not in ("project_yml", "selectors_yml", "sources_yml", "schema_yml", "seeds_yml"):
             continue
 
         try:
@@ -617,6 +618,25 @@ def merge_with_existing_project_files(
                     )
                 }
             )
+        elif kind == "seeds_yml":
+            s_by_name: dict[str, dict[str, Any]] = {}
+            for doc in (old_doc, new_doc):
+                for entry in doc.get("seeds") or []:
+                    if isinstance(entry, dict) and entry.get("name"):
+                        name = str(entry["name"])
+                        s_by_name[name] = entry
+            out_doc = {
+                "version": new_doc.get("version", 2),
+                "seeds": [s_by_name[n] for n in sorted(s_by_name)],
+            }
+            body = yaml.safe_dump(out_doc, sort_keys=False, allow_unicode=True)
+            merged[rel_path] = new_ef.model_copy(
+                update={
+                    "content": _merge_workflow_provenance(
+                        rel_path, existing_text, new_ef.content, body
+                    )
+                }
+            )
 
     return merged, diagnostics
 
@@ -689,6 +709,21 @@ def write_emitted_files(
             existing_text = target.read_text(encoding="utf-8")
             if existing_text == emitted.content:
                 summary.unchanged.append(target)
+                continue
+
+            if emitted.file_kind == "seed_csv":
+                summary.preserved_seeds.append(target)
+                summary.diagnostics.append(
+                    ConversionDiagnostic.from_code(
+                        "INF-SED-003",
+                        source_artifact=source_artifact or str(emitted.relative_path),
+                        target_path=emitted.relative_path,
+                        message=(
+                            f"Preserved existing user-supplied seed CSV "
+                            f"'{emitted.relative_path}' without overwriting."
+                        ),
+                    )
+                )
                 continue
 
             is_human_edited = not is_generator_owned(existing_text)

@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Sequence
 
 from inf2dbt.analyze.graph import MappingGraph, detect_stateful_local_variables
+from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup
 from inf2dbt.models.diagnostics import ConversionDiagnostic
 from inf2dbt.models.ir import (
     CompletenessStatus,
@@ -207,6 +208,7 @@ def assess_mapping(
     has_normalizer = False
     has_transaction_control = False
     has_fixed_width = False
+    has_flatfile_lookup_offload = False
     has_xml_http_mediation = False
     manual_triggers: list[str] = []
 
@@ -235,6 +237,12 @@ def assess_mapping(
             joiner_count += 1
         elif ntype == "Lookup Procedure":
             lookup_count += 1
+            ff_lkp = assess_flatfile_lookup(mapping, node)
+            if ff_lkp.is_flat_file and not ff_lkp.eligible_for_seed:
+                if ff_lkp.offload_trigger == "FIXED_WIDTH_FLAT_FILE":
+                    has_fixed_width = True
+                elif ff_lkp.offload_trigger:
+                    has_flatfile_lookup_offload = True
             if node.attributes.get("Dynamic Lookup Cache", "").strip().upper() == "YES":
                 has_dynamic_lookup = True
             match_policy = node.attributes.get(
@@ -405,6 +413,8 @@ def assess_mapping(
     offload_triggers: list[str] = []
     if has_fixed_width:
         offload_triggers.append("FIXED_WIDTH_FLAT_FILE")
+    if has_flatfile_lookup_offload:
+        offload_triggers.append("FLAT_FILE_LOOKUP_OFFLOAD")
     if has_xml_http_mediation:
         offload_triggers.append("XML_OR_HTTP_MEDIATION")
 

@@ -355,6 +355,7 @@ def _parse_transformation_elem(elem: etree._Element) -> NodeIR:
         attr_name = ta.attrib.get("NAME", "")
         if attr_name:
             attrs[attr_name] = normalize_text(ta.attrib.get("VALUE", ""))
+    attrs.update(_extract_flatfile_attrs(elem))
 
     if template_name:
         attrs["template_name"] = template_name
@@ -558,6 +559,24 @@ def _build_transformation_instance_node(
         merged_t_attrs = dict(template.attributes)
         if hdr.tableattrs:
             merged_t_attrs.update(hdr.tableattrs)
+        if (
+            template.node_type == "Lookup Procedure"
+            and merged_t_attrs.get("Source Type", "").strip().lower() in ("flat file", "flatfile")
+            and "flatfile_delimited" not in merged_t_attrs
+        ):
+            lkp_tbl = merged_t_attrs.get("Lookup table name", "").strip()
+            src_match = catalog.sources.get(lkp_tbl) or next(
+                (
+                    s
+                    for sname, s in catalog.sources.items()
+                    if sname.lower() == lkp_tbl.lower()
+                ),
+                None,
+            )
+            if src_match is not None:
+                for k, v in src_match.attributes.items():
+                    if k.startswith("flatfile_") or k == "database_type":
+                        merged_t_attrs.setdefault(k, v)
         return template.model_copy(
             deep=True,
             update={

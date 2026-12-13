@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from inf2dbt.analyze.graph import MappingGraph, detect_stateful_local_variables
+from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup, render_seed_csv_header
 from inf2dbt.convert.cosmos_emitter import hop_pipeline_name
 from inf2dbt.convert.dbt_emitter import (
     attach_provenance_header,
@@ -405,6 +406,8 @@ def source_relation_index(
     for m in all_units:
         for n in m.nodes:
             if n.node_type == "Lookup Procedure":
+                if assess_flatfile_lookup(m, n).is_flat_file:
+                    continue
                 lkp_ov = resolve_lookup_override(m, n)
                 if lkp_ov.blockers or not lkp_ov.effective_table:
                     continue
@@ -2639,11 +2642,20 @@ def _lower_lookup_node(
     """
     lkp_src_cte = _sql_ident(f"{cte_name}__src")
     attrs = merged_node_attrs(mapping, node) if mapping is not None else dict(node.attributes)
-    lkp_res = resolve_lookup_override(mapping, node) if mapping is not None else None
+    ff_lkp = assess_flatfile_lookup(mapping, node, folder_name=folder_name)
+    lkp_res = (
+        resolve_lookup_override(mapping, node)
+        if mapping is not None and not ff_lkp.is_flat_file
+        else None
+    )
     lkp_table = (
-        lkp_res.effective_table
-        if lkp_res is not None
-        else (get_attr_ci(attrs, "Lookup table name") or node.transformation_name)
+        ff_lkp.source_filename or node.transformation_name
+        if ff_lkp.is_flat_file
+        else (
+            lkp_res.effective_table
+            if lkp_res is not None
+            else (get_attr_ci(attrs, "Lookup table name") or node.transformation_name)
+        )
     )
     lkp_schema = lkp_res.effective_schema if lkp_res is not None else None
     lkp_override = get_attr_ci(attrs, "Lookup Sql Override")
@@ -2655,6 +2667,7 @@ def _lower_lookup_node(
     dialect = normalize_dialect(target_dialect)
 
     blocked: list[str] = []
+    seed_blocked: list[str] = []
 
     def _block(reason: str) -> None:
         blocked.append(reason)
@@ -2666,6 +2679,18 @@ def _lower_lookup_node(
                 message=f"Blocked for review: Lookup '{node.instance_name}' {reason}",
             )
         )
+
+    if ff_lkp.is_flat_file and not ff_lkp.eligible_for_seed:
+        for ff_reason in ff_lkp.block_reasons:
+            seed_blocked.append(ff_reason)
+            diagnostics.append(
+                ConversionDiagnostic.from_code(
+                    "INF-SED-002",
+                    source_artifact=source_artifact,
+                    node_name=node.instance_name,
+                    message=f"Blocked for review: Lookup '{node.instance_name}': {ff_reason}.",
+                )
+            )
 
     if lkp_res is not None and lkp_res.blockers:
         for _, lkp_reason in lkp_res.blockers:
@@ -2699,14 +2724,46 @@ def _lower_lookup_node(
         "use all values",
     ):
         _block(f"uses unrecognized multiple-match policy {match_policy!r}.")
-    if not lkp_override and table_key in (own_targets or set()):
+    if not ff_lkp.is_flat_file and not lkp_override and table_key in (own_targets or set()):
         _block(f"reads '{lkp_table}', which this mapping also loads (self lookup).")
 
     ctes: list[CteBlock] = []
     override_cols: set[str] | None = None
     used_lkp_cols: set[str] = {_sql_ident(c).lower() for c in lkp_cols}
     is_raw_lkp_source = True
-    if lkp_override:
+    if ff_lkp.is_flat_file:
+        hit_col = _unique_internal_col("lkp_hit__", used_lkp_cols)
+        if ff_lkp.eligible_for_seed and ff_lkp.seed_name is not None:
+            assert ff_lkp.seed_rel_path is not None
+            relation = ref_jinja(ff_lkp.seed_name)
+            is_raw_lkp_source = False
+            diagnostics.append(
+                ConversionDiagnostic.from_code(
+                    "INF-SED-001",
+                    source_artifact=source_artifact,
+                    node_name=node.instance_name,
+                    target_path=ff_lkp.seed_rel_path,
+                    message=(
+                        f"Connected delimited flat-file Lookup '{node.instance_name}' "
+                        f"({ff_lkp.source_filename}) scaffolded as dbt seed "
+                        f"'{ff_lkp.seed_rel_path.as_posix()}'; populate CSV rows before "
+                        "running dbt seed."
+                    ),
+                )
+            )
+        else:
+            relation = source_jinja(slugify(folder_name), slugify(lkp_table))
+        if lkp_cols:
+            if is_raw_lkp_source:
+                select_list = ", ".join(
+                    _source_col_projection(c, target_dialect) for c in lkp_cols
+                )
+            else:
+                select_list = ", ".join(_sql_ident(c) for c in lkp_cols)
+            lkp_base_sql = f"select {select_list}, 1 as {hit_col}\nfrom {relation}"
+        else:
+            lkp_base_sql = f"select lkp_src.*, 1 as {hit_col}\nfrom {relation} lkp_src"
+    elif lkp_override:
         if policy_lower in ("use first value", "use last value") and re.search(
             r"\border\s+by\b", lkp_override, re.I
         ):
@@ -2927,7 +2984,9 @@ def _lower_lookup_node(
         output_col_map[port.name] = safe_alias
 
     comment = f"Lookup {node.instance_name} (policy: {match_policy}, cached: {cached})"
-    if blocked:
+    if seed_blocked:
+        comment += f" TODO(inf2dbt): INF-SED-002 {seed_blocked[0][:120]}"
+    elif blocked:
         comment += f" TODO(inf2dbt): INF-GEN-006 {blocked[0][:120]}"
 
     if policy_lower == "use all values":
@@ -8106,6 +8165,8 @@ def emit_project_scaffolding(
         for n in m.nodes:
             if n.node_type != "Lookup Procedure":
                 continue
+            if assess_flatfile_lookup(m, n).is_flat_file:
+                continue
             lkp_ov = resolve_lookup_override(m, n)
             lkp_tbl = lkp_ov.effective_table.lower() if lkp_ov.effective_table else ""
             if not lkp_tbl:
@@ -8157,6 +8218,114 @@ def emit_project_scaffolding(
                     workflow=primary_wf,
                 ),
                 file_kind="sources_yml",
+            )
+        )
+
+    offloaded_mappings = {
+        (spec.folder_name or prop.folder_name, spec.mapping_name)
+        for prop in ordered_proposals
+        for spec in prop.offload_specs
+    }
+    seeds_by_folder: dict[str, dict[str, dict[str, Any]]] = {}
+    seed_csv_by_path: dict[Path, tuple[str, str]] = {}
+    seed_name_owners: dict[str, tuple[str, tuple[tuple[str, str], ...], str]] = {}
+    seed_name_registry = NameRegistry(namespace="dbt_seed")
+    for m in all_units:
+        if (m.folder_name, m.mapping_name) in offloaded_mappings:
+            continue
+        if m.activity_status == "DORMANT":
+            continue
+        connected_instances = {
+            inst
+            for c in m.connectors
+            for inst in (c.from_instance, c.to_instance)
+            if inst
+        }
+        for n in m.nodes:
+            if n.node_type != "Lookup Procedure":
+                continue
+            if m.connectors and n.instance_name not in connected_instances:
+                continue
+            ff_lkp = assess_flatfile_lookup(m, n)
+            if not ff_lkp.eligible_for_seed:
+                continue
+            assert (
+                ff_lkp.seed_name is not None
+                and ff_lkp.folder_slug is not None
+                and ff_lkp.seed_rel_path is not None
+            )
+            lkp_ports = [p for p in n.ports if _is_lookup_table_port(p)]
+            fallback_type = "varchar2(4000)" if dialect == "oracle" else "varchar"
+            col_specs = [
+                {
+                    "name": _sql_ident(p.name),
+                    "data_type": (
+                        _contract_type(
+                            p, dialect, project_config.overrides.datatype_overrides
+                        )
+                        or fallback_type
+                    ),
+                }
+                for p in lkp_ports
+            ]
+            sig_cols = tuple((c["name"], c["data_type"]) for c in col_specs)
+            prev_owner = seed_name_owners.get(ff_lkp.seed_name)
+            if prev_owner is not None:
+                if prev_owner != (ff_lkp.folder_slug, sig_cols, ff_lkp.delimiter):
+                    seed_name_registry.register(
+                        ff_lkp.seed_name,
+                        f"{m.artifact_id}:{n.instance_name} ({ff_lkp.seed_rel_path.as_posix()})",
+                    )
+                continue
+            seed_name_registry.register(
+                ff_lkp.seed_name,
+                f"{m.artifact_id}:{n.instance_name} ({ff_lkp.seed_rel_path.as_posix()})",
+            )
+            seed_name_owners[ff_lkp.seed_name] = (
+                ff_lkp.folder_slug,
+                sig_cols,
+                ff_lkp.delimiter,
+            )
+            csv_content = render_seed_csv_header(
+                [c["name"] for c in col_specs],
+                delimiter=ff_lkp.delimiter,
+            )
+            seed_csv_by_path[ff_lkp.seed_rel_path] = (csv_content, m.folder_name)
+            seeds_by_folder.setdefault(ff_lkp.folder_slug, {})[ff_lkp.seed_name] = {
+                "name": ff_lkp.seed_name,
+                "description": (
+                    f"Scaffold seed for delimited flat-file Lookup '{n.instance_name}' "
+                    f"({ff_lkp.source_filename}). Populate CSV rows before running dbt seed."
+                ),
+                "delimiter": ff_lkp.delimiter,
+                "columns": col_specs,
+            }
+
+    for seed_csv_path in sorted(seed_csv_by_path):
+        csv_content, _ = seed_csv_by_path[seed_csv_path]
+        emitted.append(
+            EmittedFile(
+                relative_path=seed_csv_path,
+                content=csv_content,
+                file_kind="seed_csv",
+            )
+        )
+    for folder_slug, folder_seeds in sorted(seeds_by_folder.items()):
+        seeds_yml_path = Path("seeds") / folder_slug / "_seeds.yml"
+        seeds_body = render_template(
+            "seeds.yml.j2",
+            seeds=[folder_seeds[k] for k in sorted(folder_seeds)],
+        )
+        emitted.append(
+            EmittedFile(
+                relative_path=seeds_yml_path,
+                content=attach_provenance_header(
+                    seeds_yml_path,
+                    seeds_body,
+                    folder=folder_slug,
+                    workflow=primary_wf,
+                ),
+                file_kind="seeds_yml",
             )
         )
 

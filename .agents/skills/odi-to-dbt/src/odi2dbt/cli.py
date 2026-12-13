@@ -20,6 +20,7 @@ import yaml
 
 from odi2dbt.analyze.complexity import assess_corpus, assess_mapping
 from odi2dbt.analyze.graph import build_component_graph
+from odi2dbt.analyze.lookup_seeds import mapping_lookup_seeds
 from odi2dbt.analyze.reusable import ReusableMappingIndex, count_reusable_callers
 from odi2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir
 from odi2dbt.convert.blocking import enforce_blocking_markers
@@ -1311,6 +1312,8 @@ def _merge_shared_yaml(
     sources: dict[str, dict[str, Any]] = {}
     tables: dict[tuple[str, str], tuple[str, dict[str, Any], list[dict[str, Any]]]] = {}
     models: dict[str, dict[str, tuple[str, dict[str, Any]]]] = {}
+    seeds: dict[str, dict[str, tuple[str, dict[str, Any]]]] = {}
+    seed_global_owners: dict[str, tuple[str, str, dict[str, Any]]] = {}
     source_fk_meta: dict[tuple[str, str], dict[str, Any]] = {}
     model_fk_meta: dict[tuple[str, str], dict[str, Any]] = {}
     ordered = sorted(results, key=lambda item: (item[1].artifact_id, item[0].proposal_id))
@@ -1370,6 +1373,32 @@ def _merge_shared_yaml(
                 mkey = (folder, e["name"])
                 if mkey in mod_fk_reg:
                     model_fk_meta[mkey] = mod_fk_reg[mkey]
+        for folder, seed_entries in sorted((res.shared.get("seeds") or {}).items()):
+            sbucket = seeds.setdefault(folder, {})
+            for se in sorted(seed_entries, key=lambda item: str(item["name"])):
+                sname = str(se["name"])
+                sig = {
+                    "delimiter": str(se.get("delimiter") or ","),
+                    "columns": list(se.get("columns") or []),
+                }
+                prev_global = seed_global_owners.get(sname)
+                if prev_global is not None:
+                    prev_owner, prev_folder, prev_sig = prev_global
+                    if prev_folder != folder or prev_sig != sig:
+                        diag = ConversionDiagnostic.from_code(
+                            "ODI-GEN-008",
+                            source_artifact=m.artifact_id,
+                            component_name=sname,
+                            message=(
+                                f"Seed {sname} has conflicting definitions in {prev_owner} "
+                                f"(seeds/{prev_folder}/) and {m.artifact_id} (seeds/{folder}/)."
+                            ),
+                        )
+                        diags.append(diag)
+                        affected[id(diag)] = (prev_owner, m.artifact_id)
+                    continue
+                seed_global_owners[sname] = (m.artifact_id, folder, sig)
+                sbucket[sname] = (m.artifact_id, se)
 
     merged_catalog = RelationCatalog()
     for (schema, tname), meta in sorted(source_fk_meta.items()):
@@ -1473,6 +1502,19 @@ def _merge_shared_yaml(
                 relative_path=Path(f"models/marts/{folder}/_{folder}__models.yml"),
                 content=render_template("models.yml.j2", models=resolved_models),
                 file_kind="schema_yml",
+            )
+        )
+    for folder, sbucket in sorted(seeds.items()):
+        if not sbucket:
+            continue
+        files.append(
+            GeneratedFile(
+                relative_path=Path(f"seeds/{folder}/_seeds.yml"),
+                content=render_template(
+                    "seeds.yml.j2",
+                    seeds=[sbucket[k][1] for k in sorted(sbucket)],
+                ),
+                file_kind="seeds_yml",
             )
         )
     for path in sorted(extra_test_files):
@@ -2092,6 +2134,24 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                                 contested_diags_by_artifact.setdefault(m.artifact_id, []).append(diag)
                             else:
                                 shared_staging_content.setdefault(rel_low, (m.artifact_id, gf.content))
+                        elif gf.file_kind == "seed_csv":
+                            prev = shared_staging_content.get(rel_low)
+                            if prev is not None and prev[1] != gf.content:
+                                contested.add(rel_low)
+                                diag = ConversionDiagnostic.from_code(
+                                    "ODI-GEN-008",
+                                    source_artifact=m.artifact_id,
+                                    target_path=rel_posix,
+                                    message=(
+                                        f"Shared seed CSV {rel_posix} has different columns in {prev[0]} "
+                                        f"and {m.artifact_id}; nothing is written to it."
+                                    ),
+                                )
+                                all_diags.append(diag)
+                                contested_diags_by_artifact.setdefault(prev[0], []).append(diag)
+                                contested_diags_by_artifact.setdefault(m.artifact_id, []).append(diag)
+                            else:
+                                shared_staging_content.setdefault(rel_low, (m.artifact_id, gf.content))
                 except Exception as exc:
                     _record_mapping_failure(
                         m,
@@ -2114,6 +2174,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 
             def _is_shared_generated_file(gf: GeneratedFile) -> bool:
                 rel_low = Path(gf.relative_path).as_posix().lower()
+                if gf.file_kind == "seed_csv":
+                    return True
                 if rel_low in shared_staging_paths or rel_low in shared_rm_paths:
                     return True
                 return gf.file_kind == "data_test" and Path(gf.relative_path).name.lower().startswith(
@@ -2148,6 +2210,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     combined.files_written.extend(shared_sum.files_written)
                     combined.files_unchanged.extend(shared_sum.files_unchanged)
                     combined.files_skipped_human_edit.extend(shared_sum.files_skipped_human_edit)
+                    combined.files_preserved_seeds.extend(shared_sum.files_preserved_seeds)
                     combined.diagnostics.extend(shared_sum.diagnostics)
                 return combined
 
@@ -2472,7 +2535,14 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 skipped_human += [str(p) for p in dbt_summary.files_skipped_human_edit + dag_summary.files_skipped_human_edit]
                 cosmos_emitted += len(dag_summary.files_written) + len(dag_summary.files_unchanged)
 
-                emitted_paths = [str(p) for p in dbt_summary.files_written + dag_summary.files_written]
+                emitted_paths = [
+                    str(p)
+                    for p in (
+                        dbt_summary.files_written
+                        + dbt_summary.files_preserved_seeds
+                        + dag_summary.files_written
+                    )
+                ]
                 if dbt_group_slice(prop)[1]:
                     emitted_paths += staging_dag_paths
                 ledger.record_conversion(
@@ -2874,6 +2944,9 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                                 include_skipped=True,
                             )
                         )
+                        for seed_spec in mapping_lookup_seeds(m).values():
+                            expected_rel_paths.add(seed_spec.seed_rel_path)
+                            expected_rel_paths.add(seed_spec.seeds_yml_rel_path)
                     expected_rel_paths.update(
                         _collect_ledger_rel_paths(
                             ledger,

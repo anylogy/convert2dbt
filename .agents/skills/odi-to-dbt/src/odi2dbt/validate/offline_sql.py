@@ -11,6 +11,7 @@ or type text from YAML is formatted into SQL.
 
 from __future__ import annotations
 
+import csv
 import re
 import tempfile
 from collections.abc import Callable, Collection
@@ -106,6 +107,13 @@ class SourceTable:
     columns: list[tuple[str, str | None]]
 
 
+@dataclass
+class SeedTable:
+    name: str
+    rel: Path
+    columns: list[tuple[str, str | None]]
+
+
 def is_excluded(rel: Path) -> bool:
     return any(part in _EXCLUDED_DIRS for part in rel.parts)
 
@@ -192,6 +200,79 @@ def load_sources_for(
         if key in needed_sources:
             found[key] = st
     return [found[k] for k in sorted(found)]
+
+
+def _seed_paths(root: Path) -> list[str]:
+    project_yml = root / "dbt_project.yml"
+    if project_yml.is_file():
+        try:
+            doc = load_yaml_strict(project_yml) or {}
+        except (yaml.YAMLError, DuplicateKeyError):
+            doc = {}
+        if isinstance(doc, dict) and isinstance(doc.get("seed-paths"), list):
+            paths = [str(p) for p in doc["seed-paths"] if isinstance(p, str) and p.strip()]
+            if paths:
+                return paths
+    return ["seeds"]
+
+
+def _load_seed_configs(root: Path) -> dict[str, tuple[dict[str, str], str]]:
+    """Map seed name -> (lower_col_name -> data_type, delimiter) from project YAML."""
+    configs: dict[str, tuple[dict[str, str], str]] = {}
+    for doc in project_yaml_docs(root):
+        for seed in doc.get("seeds") or []:
+            if not isinstance(seed, dict) or not seed.get("name"):
+                continue
+            name = str(seed["name"])
+            col_types: dict[str, str] = {}
+            for col in seed.get("columns") or []:
+                if isinstance(col, dict) and col.get("name") and col.get("data_type"):
+                    col_types[str(col["name"]).lower()] = str(col["data_type"])
+            cfg = seed.get("config")
+            delimiter = ","
+            if isinstance(cfg, dict):
+                raw_delim = cfg.get("delimiter")
+                if isinstance(raw_delim, str) and len(raw_delim) == 1:
+                    delimiter = raw_delim
+                raw_types = cfg.get("column_types")
+                if isinstance(raw_types, dict):
+                    for k, v in raw_types.items():
+                        if k and v:
+                            col_types[str(k).lower()] = str(v)
+            configs[name] = (col_types, delimiter)
+    return configs
+
+
+def load_seeds(root: Path) -> tuple[list[SeedTable], list[ConversionDiagnostic]]:
+    """Discover dbt seed CSV files under seed-paths and pair headers with YAML column_types."""
+    seed_cfg = _load_seed_configs(root)
+    out: list[SeedTable] = []
+    diags: list[ConversionDiagnostic] = []
+    for rel_dir in _seed_paths(root):
+        base = (root / rel_dir).resolve()
+        if not base.is_dir() or not base.is_relative_to(root):
+            continue
+        for csv_file in sorted(base.rglob("*.csv")):
+            rel = csv_file.relative_to(root)
+            if is_excluded(rel):
+                continue
+            name = csv_file.stem
+            col_types, delimiter = seed_cfg.get(name, ({}, ","))
+            try:
+                with csv_file.open("r", encoding="utf-8", newline="") as handle:
+                    header = next(csv.reader(handle, delimiter=delimiter), None)
+            except (OSError, UnicodeDecodeError, csv.Error) as exc:
+                diags.append(_diag(rel, f"Cannot read seed CSV '{rel}': {exc}"))
+                continue
+            cleaned = [c.strip() for c in (header or []) if c and c.strip()]
+            if not cleaned:
+                diags.append(_diag(rel, f"Seed CSV '{rel}' has no header columns."))
+                continue
+            cols: list[tuple[str, str | None]] = [
+                (col, col_types.get(col.lower())) for col in cleaned
+            ]
+            out.append(SeedTable(name=name, rel=rel, columns=cols))
+    return out, diags
 
 
 def load_model_contracts(root: Path) -> dict[str, list[tuple[str, str | None]]]:
@@ -524,6 +605,29 @@ def run_offline_explain(
 
     source_tables = load_sources_for(root, needed_sources)
     sources = {(s.source_name.lower(), s.table_name.lower()): s for s in source_tables}
+    seed_list, seed_diags = load_seeds(root)
+    result.diagnostics.extend(seed_diags)
+    seeds: dict[str, SeedTable] = {}
+    for seed in seed_list:
+        if seed.name in nodes:
+            result.diagnostics.append(
+                _diag(
+                    seed.rel,
+                    f"Seed name '{seed.name}' ('{seed.rel}') collides with model "
+                    f"'{nodes[seed.name].rel}'; dbt refuses duplicate node names.",
+                )
+            )
+            continue
+        if seed.name in seeds:
+            result.diagnostics.append(
+                _diag(
+                    seed.rel,
+                    f"Duplicate seed name '{seed.name}' ('{seeds[seed.name].rel}' and "
+                    f"'{seed.rel}'); dbt refuses duplicate node names.",
+                )
+            )
+            continue
+        seeds[seed.name] = seed
     contracts_cache: dict[str, list[tuple[str, str | None]]] | None = (
         None if target_rel_paths is not None else load_model_contracts(root)
     )
@@ -552,6 +656,10 @@ def run_offline_explain(
                     con.execute(stmt)
             result.stub_tables_created = len(source_tables)
             con.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_ident(MODELS_SCHEMA)}")
+            for seed in seeds.values():
+                for stmt in stub_table_ddl(MODELS_SCHEMA, seed.name, seed.columns):
+                    con.execute(stmt)
+                result.stub_tables_created += 1
 
             if target_rel_paths is None:
                 for name, node in nodes.items():
@@ -569,6 +677,7 @@ def run_offline_explain(
                     _diag(nodes[name].rel, f"Model '{name}' is in or behind a ref cycle.")
                 )
             state: dict[str, str] = {}
+            seed_names = frozenset(seeds)
             for name in order:
                 state[name] = _explain_node(
                     con,
@@ -582,6 +691,7 @@ def run_offline_explain(
                     ref_rel,
                     source_rel,
                     render_failed=name in render_failed,
+                    seed_names=seed_names,
                 )
         finally:
             con.close()
@@ -614,10 +724,11 @@ def _explain_node(
     source_rel: Callable[[str, str], Relation],
     *,
     render_failed: bool,
+    seed_names: frozenset[str] = frozenset(),
 ) -> str:
     if render_failed:
         return _materialize_failed(con, node, get_contracts)
-    unknown = sorted({r for r in node.refs if r not in nodes})
+    unknown = sorted({r for r in node.refs if r not in nodes and r not in seed_names})
     if unknown:
         result.diagnostics.append(
             _diag(node.rel, f"'{node.rel}' refs unknown model(s) {unknown}; dbt would not compile.")

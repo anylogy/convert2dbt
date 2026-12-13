@@ -397,6 +397,7 @@ class EmitSummary:
     files_written: list[Path] = field(default_factory=list)
     files_unchanged: list[Path] = field(default_factory=list)
     files_skipped_human_edit: list[Path] = field(default_factory=list)
+    files_preserved_seeds: list[Path] = field(default_factory=list)
     diagnostics: list[ConversionDiagnostic] = field(default_factory=list)
 
 
@@ -441,6 +442,20 @@ def emit_files(
             current = dest.read_text(encoding="utf-8", errors="replace")
             if current == stamped:
                 summary.files_unchanged.append(dest)
+                continue
+            if gf.file_kind == "seed_csv":
+                summary.files_preserved_seeds.append(dest)
+                summary.diagnostics.append(
+                    ConversionDiagnostic.from_code(
+                        "ODI-SED-003",
+                        source_artifact=source_artifact,
+                        target_path=str(gf.relative_path),
+                        message=(
+                            f"Preserved existing user-supplied seed CSV '{gf.relative_path}' "
+                            "without overwriting."
+                        ),
+                    )
+                )
                 continue
             if not force and is_human_edited(dest):
                 summary.files_skipped_human_edit.append(dest)
@@ -597,6 +612,19 @@ def _parse_selector_entry(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _parse_seed_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    cfg = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+    delimiter = str(cfg.get("delimiter") or ",")
+    col_types = cfg.get("column_types") if isinstance(cfg.get("column_types"), dict) else {}
+    columns = [{"name": str(k), "data_type": str(v)} for k, v in col_types.items()]
+    return {
+        "name": str(entry["name"]),
+        "description": str(entry.get("description") or ""),
+        "delimiter": delimiter,
+        "columns": columns,
+    }
+
+
 def merge_with_existing_project_files(
     root_dir: Path,
     files: list[GeneratedFile],
@@ -620,7 +648,8 @@ def merge_with_existing_project_files(
         is_selectors = rel == Path("selectors.yml")
         is_sources = gf.file_kind == "source_yml"
         is_models = gf.file_kind == "schema_yml" and rel.name.endswith("__models.yml")
-        if not (is_project or is_selectors or is_sources or is_models):
+        is_seeds = gf.file_kind == "seeds_yml"
+        if not (is_project or is_selectors or is_sources or is_models or is_seeds):
             merged.append(gf)
             continue
 
@@ -734,6 +763,18 @@ def merge_with_existing_project_files(
             content = render_template(
                 "models.yml.j2",
                 models=[models_by_name[k] for k in sorted(models_by_name)],
+            )
+            merged.append(GeneratedFile(relative_path=rel, content=content, file_kind=gf.file_kind))
+        elif is_seeds:
+            seeds_by_name: dict[str, dict[str, Any]] = {}
+            for doc in (old_doc, new_doc):
+                for entry in doc.get("seeds") or []:
+                    if isinstance(entry, dict) and entry.get("name"):
+                        parsed = _parse_seed_entry(entry)
+                        seeds_by_name[parsed["name"]] = parsed
+            content = render_template(
+                "seeds.yml.j2",
+                seeds=[seeds_by_name[k] for k in sorted(seeds_by_name)],
             )
             merged.append(GeneratedFile(relative_path=rel, content=content, file_kind=gf.file_kind))
 

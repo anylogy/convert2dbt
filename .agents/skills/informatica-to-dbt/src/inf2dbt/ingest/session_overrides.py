@@ -44,6 +44,9 @@ SEMANTIC_INSTANCE_KEYS: frozenset[str] = SEMANTIC_TRANSFORMATION_ATTRIBUTES | fr
         "Owner Name",
         "Source filename",
         "Output filename",
+        "Lookup source filename",
+        "Lookup source file directory",
+        "Lookup source filetype",
     }
 )
 
@@ -115,6 +118,9 @@ _NON_VAR_METADATA_ATTR_KEYS: frozenset[str] = frozenset(
         "lookup table name",
         "source filename",
         "output filename",
+        "lookup source filename",
+        "lookup source file directory",
+        "lookup source filetype",
         "parameter filename",
         "pre sql",
         "post sql",
@@ -624,6 +630,36 @@ class LookupTableResolution:
 def resolve_lookup_override(mapping: MappingIR, lkp_node: NodeIR) -> LookupTableResolution:
     """Resolve session Lookup table name / Table Name Prefix / Owner Name for a Lookup."""
     attrs = merged_node_attrs(mapping, lkp_node)
+    if get_attr_ci(attrs, "Source Type").strip().lower() in ("flat file", "flatfile"):
+        raw_ff = (
+            get_attr_ci(attrs, "Lookup source filename")
+            or get_attr_ci(attrs, "Lookup table name", "Source table name")
+            or lkp_node.transformation_name
+        )
+        if "$" not in raw_ff:
+            return LookupTableResolution(effective_table=raw_ff)
+        sub, unres, dyn = substitute_override_params(raw_ff, mapping)
+        ff_blockers: list[tuple[str, str]] = []
+        if dyn:
+            ff_blockers.append(
+                (
+                    lkp_node.instance_name,
+                    f"Lookup source filename '{raw_ff}' references persisted mapping variable(s) "
+                    f"{dyn}; dynamic filenames cannot be frozen statically.",
+                )
+            )
+        elif unres:
+            ff_blockers.append(
+                (
+                    lkp_node.instance_name,
+                    f"Lookup source filename '{raw_ff}' has unresolved parameter(s) {unres}; "
+                    "bind them in a .par/.prm file or confirm the flat file.",
+                )
+            )
+        return LookupTableResolution(
+            effective_table=lkp_node.transformation_name if ff_blockers else sub,
+            blockers=ff_blockers,
+        )
     raw_tbl = get_attr_ci(attrs, "Lookup table name", "Source table name")
     default_tbl = raw_tbl or lkp_node.transformation_name
     raw_prefix = get_attr_ci(attrs, "Table Name Prefix")

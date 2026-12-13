@@ -19,6 +19,7 @@ from typing import Any
 
 from inf2dbt.analyze.complexity import assess_corpus, estimate_pruned_tokens, summarize_corpus
 from inf2dbt.analyze.graph import detect_stateful_local_variables
+from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup
 from inf2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir, prune_mapping_ir
 from inf2dbt.convert.cosmos_emitter import (
     DEFAULT_DBT_EXECUTABLE_PATH,
@@ -467,6 +468,12 @@ def _find_validate_orphans(
         expected = _expected_paths_from_proposals(
             root, proposals, airflow_dags_dir=airflow_dags_dir
         )
+        for m in mappings or ():
+            for n in m.nodes:
+                ff = assess_flatfile_lookup(m, n)
+                if ff.eligible_for_seed and ff.seed_rel_path and ff.seeds_yml_rel_path:
+                    expected.add(ff.seed_rel_path)
+                    expected.add(ff.seeds_yml_rel_path)
         orphans.extend(find_orphaned_files(root, expected))
         if airflow_dags_dir is not None:
             dags_root = airflow_dags_dir.expanduser().resolve()

@@ -9,6 +9,12 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from odi2dbt.analyze.graph import build_component_graph
+from odi2dbt.analyze.lookup_seeds import (
+    is_file_component,
+    is_seed_compatible_file_km,
+    lookup_components_reading_seed_files,
+    mapping_lookup_seeds,
+)
 from odi2dbt.analyze.reusable import (
     ReusableMappingIndex,
     count_reusable_callers,
@@ -217,6 +223,7 @@ def assess_mapping(
         diags.extend(ingest_errors)
 
     inspected_reusable_comps: list[ComponentIR] = []
+    inspected_reusable_mappings: list[MappingIR] = []
 
     def _inspect_reusable_component(
         caller: MappingIR,
@@ -253,6 +260,7 @@ def assess_mapping(
             )
             return
         rm = res.mapping
+        inspected_reusable_mappings.append(rm)
         aid_u = rm.artifact_id.upper()
         if aid_u in stack:
             blockers.append("GRAPH_DEFECT")
@@ -360,14 +368,45 @@ def assess_mapping(
             _inspect_reusable_component(mapping, graph.upstream, c, c.name, frozenset())
 
     blockers = list(dict.fromkeys(blockers))
-    all_comps = [*mapping.components, *inspected_reusable_comps]
-    all_comp_types = [c.comp_type for c in all_comps]
     all_kms = sorted(all_kms_set)
 
-    if "FILE" in all_comp_types:
+    top_seed_comps = frozenset(mapping_lookup_seeds(mapping))
+    top_seed_lookups = lookup_components_reading_seed_files(mapping, top_seed_comps)
+    reusable_seed_comps: set[tuple[str, str]] = set()
+    reusable_seed_lookups: set[tuple[str, str]] = set()
+    for rm in inspected_reusable_mappings:
+        rm_seeds = frozenset(mapping_lookup_seeds(rm))
+        for cname in rm_seeds:
+            reusable_seed_comps.add((rm.artifact_id, cname))
+        for lname in lookup_components_reading_seed_files(rm, rm_seeds):
+            reusable_seed_lookups.add((rm.artifact_id, lname))
+
+    non_seed_top_files = [
+        c for c in mapping.components if is_file_component(c) and c.name not in top_seed_comps
+    ]
+    non_seed_rm_files = [
+        ic
+        for rm in inspected_reusable_mappings
+        for ic in rm.components
+        if is_file_component(ic) and (rm.artifact_id, ic.name) not in reusable_seed_comps
+    ]
+    if non_seed_top_files or non_seed_rm_files:
         offload_triggers.append("FILE_DATASTORE")
 
-    for comp in all_comps:
+    comp_owner_pairs: list[tuple[str | None, ComponentIR]] = [
+        (None, c) for c in mapping.components
+    ] + [(rm.artifact_id, ic) for rm in inspected_reusable_mappings for ic in rm.components]
+    for owner_rm, comp in comp_owner_pairs:
+        is_seed_file = (
+            comp.name in top_seed_comps
+            if owner_rm is None
+            else (owner_rm, comp.name) in reusable_seed_comps
+        )
+        is_seed_lkp = (
+            (comp.name in top_seed_lookups and not non_seed_top_files)
+            if owner_rm is None
+            else ((owner_rm, comp.name) in reusable_seed_lookups and not non_seed_rm_files)
+        )
         for km in comp.knowledge_modules:
             km_up = km.name.upper()
             intg_up = (km.integration_type or "").upper()
@@ -384,7 +423,10 @@ def assess_mapping(
             if km.km_type == "JKM" or km.options.get("JOURNALIZED_DATA_ONLY", "").lower() == "true":
                 offload_triggers.append("JKM_CDC_OFFLOAD")
             if km.km_type == "LKM" or any(kw in km_up for kw in _OFFLOAD_KM_KEYWORDS):
-                offload_triggers.append("LKM_TRANSPORT_OFFLOAD")
+                if (is_seed_file or is_seed_lkp) and is_seed_compatible_file_km(km):
+                    pass
+                else:
+                    offload_triggers.append("LKM_TRANSPORT_OFFLOAD")
             if "SLOWLY_CHANGING_DIMENSION" in intg_up or "SLOWLY CHANGING DIMENSION" in km_up:
                 high_triggers.append("IKM_SCD2_SNAPSHOT")
             elif km.km_type == "IKM" and ("INCREMENTAL" in km_up or "MERGE" in km_up):

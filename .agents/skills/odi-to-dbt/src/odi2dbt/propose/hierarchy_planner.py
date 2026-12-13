@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from odi2dbt.analyze.graph import ComponentGraph, build_component_graph
+from odi2dbt.analyze.lookup_seeds import mapping_lookup_seeds
 from odi2dbt.analyze.reusable import (
     ReusableMappingIndex,
     collect_reusable_sources,
@@ -1272,6 +1273,7 @@ def build_hierarchy_proposal(
     rm_stg_by_key: dict[tuple[str, str], str] = {}
     stg_models: dict[str, ProposedModel] = {}
     task_names: set[str] = set()
+    seed_specs = mapping_lookup_seeds(mapping)
 
     def _add_offload(task: OffloadTask) -> None:
         if task.task_name in task_names:
@@ -1285,6 +1287,8 @@ def build_hierarchy_proposal(
         *,
         from_reusable: bool = False,
     ) -> str:
+        if not from_reusable and src.name in seed_specs:
+            return seed_specs[src.name].seed_name
         raw_model = src.model_name or owner_map.project_name or mapping.project_name or "odi_raw"
         src_schema = slugify(_lookup_schema_override(raw_model, ov.schema_overrides))
         tbl_slug = slugify(src.table_name or src.name)

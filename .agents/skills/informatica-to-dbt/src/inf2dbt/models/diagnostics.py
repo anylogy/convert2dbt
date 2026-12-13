@@ -242,6 +242,24 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorSeverity.ERROR,
         "A mapping runs in several sessions with conflicting overrides; select one session.",
     ),
+    "INF-SED-001": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.INFO,
+        "Delimited flat-file Lookup scaffolded as a dbt seed under "
+        "seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed.",
+    ),
+    "INF-SED-002": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.ERROR,
+        "Flat-file Lookup cannot be scaffolded as a dbt seed (fixed-width, VSAM, SQL override, "
+        "indirect file list, unsupported delimiter/format, or missing ports); route to "
+        "OFFLOAD_ETL or review.",
+    ),
+    "INF-SED-003": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.INFO,
+        "Existing user-supplied seed CSV preserved without overwriting.",
+    ),
     "INF-DAG-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.ERROR,
