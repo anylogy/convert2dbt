@@ -201,6 +201,16 @@ def prune_mapping_ir(
             }
             if p.raw_port_type:
                 entry["raw_port_type"] = p.raw_port_type
+            if p.master_port:
+                entry["master_port"] = True
+            if p.rank_port:
+                entry["rank_port"] = True
+            if p.sort_key:
+                entry["sort_key"] = True
+            if p.sort_direction:
+                entry["sort_direction"] = p.sort_direction
+            if p.field_attributes:
+                entry["field_attributes"] = dict(p.field_attributes)
             if p.expression and p.expression.strip() != p.name:
                 entry["expression"] = p.expression
             if p.expression_type and p.expression_type != "GENERAL":

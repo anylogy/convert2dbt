@@ -7,7 +7,7 @@
 
 with source_data as (
     select
-{% for col in columns %}
+{% for col in (source_columns if source_columns is defined else columns) %}
         {{ col }}{{ "," if not loop.last else "" }}
 {% endfor %}
     from {{ "{{" }} source({{ source_system | jinja_str }}, {{ source_table | jinja_str }}) {{ "}}" }}

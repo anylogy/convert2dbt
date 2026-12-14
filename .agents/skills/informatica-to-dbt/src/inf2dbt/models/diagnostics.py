@@ -55,6 +55,11 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         "PowerCenter XML file rejected: unreadable, oversized, malformed, "
         "or not a PowerCenter export.",
     ),
+    "INF-ING-020": (
+        ErrorKind.INGESTION,
+        ErrorSeverity.WARNING,
+        "Embedded UTF-8 BOM or cp1252 BOM mojibake stripped from XML attribute values.",
+    ),
     "INF-ANA-001": (
         ErrorKind.ANALYSIS,
         ErrorSeverity.WARNING,
@@ -69,6 +74,22 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorKind.ANALYSIS,
         ErrorSeverity.INFO,
         "Non-SQL / fixed-width / procedural mediation mapping routed to OFFLOAD_ETL.",
+    ),
+    "INF-ASM-010": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.ERROR,
+        "Workflow session task has no matching SESSION definition in the ingested export; "
+        "mapping reference cannot be resolved.",
+    ),
+    "INF-ASM-011": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.ERROR,
+        "Workflow session references a mapping absent from the ingested IR corpus.",
+    ),
+    "INF-ASM-012": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.WARNING,
+        "Unscheduled orphan mapping is not invoked by any ingested workflow.",
     ),
     "INF-PRS-001": (
         ErrorKind.PARSING,
@@ -220,6 +241,24 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorKind.GENERATION,
         ErrorSeverity.ERROR,
         "A mapping runs in several sessions with conflicting overrides; select one session.",
+    ),
+    "INF-SED-001": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.INFO,
+        "Delimited flat-file Lookup scaffolded as a dbt seed under "
+        "seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed.",
+    ),
+    "INF-SED-002": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.ERROR,
+        "Flat-file Lookup cannot be scaffolded as a dbt seed (fixed-width, VSAM, SQL override, "
+        "indirect file list, unsupported delimiter/format, or missing ports); route to "
+        "OFFLOAD_ETL or review.",
+    ),
+    "INF-SED-003": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.INFO,
+        "Existing user-supplied seed CSV preserved without overwriting.",
     ),
     "INF-DAG-001": (
         ErrorKind.GENERATION,

@@ -17,18 +17,34 @@ def project_rows(rows: list[dict[str, Any]], fields: list[str] | None) -> list[d
 
 
 def _render_markdown(payload: dict[str, Any]) -> str:
-    lines: list[str] = []
+    scalar_lines: list[str] = []
+    sections: list[str] = []
     for key, val in payload.items():
         if isinstance(val, list) and val and isinstance(val[0], dict):
-            lines.append(f"\n### {key} ({len(val)})\n")
+            table_lines = [f"### {key} ({len(val)})", ""]
             cols = list(val[0].keys())
-            lines.append("| " + " | ".join(cols) + " |")
-            lines.append("| " + " | ".join(":---" for _ in cols) + " |")
+            table_lines.append("| " + " | ".join(cols) + " |")
+            table_lines.append("| " + " | ".join(":---" for _ in cols) + " |")
             for row in val:
-                lines.append("| " + " | ".join(str(row.get(c, "")) for c in cols) + " |")
+                cells = [
+                    str(row.get(c, "")).replace("|", "\\|").replace("\n", " ")
+                    for c in cols
+                ]
+                table_lines.append("| " + " | ".join(cells) + " |")
+            sections.append("\n".join(table_lines))
+        elif isinstance(val, dict):
+            kv_lines = [f"### {key}", ""]
+            if not val:
+                kv_lines.append("_None._")
+            else:
+                for k, v in val.items():
+                    kv_lines.append(f"- **{k}**: `{v}`")
+            sections.append("\n".join(kv_lines))
         else:
-            lines.append(f"- **{key}**: `{val}`")
-    return "\n".join(lines) + "\n"
+            scalar_lines.append(f"- **{key}**: `{val}`")
+    if scalar_lines:
+        sections.insert(0, "\n".join(scalar_lines))
+    return "\n\n".join(sections) + "\n"
 
 
 def format_output(

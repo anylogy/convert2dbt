@@ -556,6 +556,8 @@ def _inspect_node_parents(
         if parent.startswith("source.") or parent in in_group:
             continue
         node = m.nodes.get(parent)
+        if node is not None and node.get("resource_type") == "seed":
+            continue
         if node is not None and _is_ephemeral(node):
             walk.append(parent)
             continue

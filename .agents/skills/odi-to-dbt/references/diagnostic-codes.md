@@ -42,6 +42,9 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-ANA-007` | ERROR | Mapping has no target datastore. |
 | `ODI-ANA-008` | WARNING | Mapping is DORMANT; SKIP_DORMANT is applied only after explicit approval in the proposal. |
 | `ODI-ANA-009` | ERROR | Mapping IR carries ingest ERROR diagnostics; the deterministic route is blocked. |
+| `ODI-ASM-010` | WARNING | Exported REUSABLE_MAPPING is not referenced by any mapping in the ingested corpus. |
+| `ODI-ASM-011` | WARNING | Unpackaged STANDALONE_MAPPING orphan is not invoked by any ODI package in the ingested corpus. |
+| `ODI-ASM-012` | ERROR | Ingested ODI package references a mapping absent from the ingested IR corpus. |
 
 ## Parsing
 
@@ -72,6 +75,9 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-GEN-012` | ERROR | One dbt var has different values in different mappings. |
 | `ODI-GEN-013` | ERROR | Vendored dbt packages are missing or declare dbt Hub dependencies; dbt deps would need internet access. |
 | `ODI-GEN-014` | WARNING | Orphaned generator-owned file remains in the dbt project directory and is no longer produced by any active mapping or proposal. |
+| `ODI-SED-001` | INFO | Delimited FILE lookup datastore scaffolded as a dbt seed under seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed. |
+| `ODI-SED-002` | ERROR | FILE datastore cannot be scaffolded as a dbt seed (fixed-width, VSAM, non-lookup usage, target FILE, non-SQL KM, unsupported delimiter/format, or missing attributes); route to OFFLOAD_ETL or review. |
+| `ODI-SED-003` | INFO | Existing user-supplied seed CSV preserved without overwriting. |
 
 ## Internal
 

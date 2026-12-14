@@ -18,8 +18,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
-from odi2dbt.analyze.complexity import assess_mapping
+from odi2dbt.analyze.complexity import assess_corpus, assess_mapping
 from odi2dbt.analyze.graph import build_component_graph
+from odi2dbt.analyze.lookup_seeds import mapping_lookup_seeds
 from odi2dbt.analyze.reusable import ReusableMappingIndex, count_reusable_callers
 from odi2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir
 from odi2dbt.convert.blocking import enforce_blocking_markers
@@ -145,7 +146,12 @@ from odi2dbt.state.ledger import (
 )
 from odi2dbt.validate.dbt_jinja import snapshot_name
 from odi2dbt.validate.dbt_validator import find_dbt_executable, validate_dbt_compile
-from odi2dbt.validate.provenance_check import check_provenance_hashes
+from odi2dbt.validate.provenance_check import (
+    DriftStatus,
+    IrSourceIndex,
+    audit_drift,
+    check_provenance_hashes,
+)
 from odi2dbt.validate.recce_runner import run_recce_checks
 from odi2dbt.validate.static_validator import provenance_mapping, validate_dbt_project_static
 
@@ -727,10 +733,13 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
 def _cmd_assess(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
     ir_dir = Path(args.ir_dir).expanduser().resolve()
-    mappings, _ = _load_mappings_and_packages(ir_dir)
+    mappings, packages = _load_mappings_and_packages(ir_dir)
     reusables = _load_reusable_mappings(ir_dir)
-    records = [assess_mapping(m, reusable_mappings=reusables) for m in mappings]
-    all_diags = [d for r in records for d in r.diagnostics]
+    records, all_diags, summary = assess_corpus(
+        mappings,
+        reusable_mappings=reusables,
+        packages=packages,
+    )
 
     dbt_ver = detect_dbt_version()
     prompt_ver, prompt_hash = prompt_pack_metadata()
@@ -754,16 +763,26 @@ def _cmd_assess(args: argparse.Namespace) -> int:
         ledger.record_diagnostics(run_id, all_diags)
         ledger.finish_run(run_id, status="COMPLETED", latency_ms=_elapsed_ms(t0))
 
-    route_counts: dict[str, int] = {}
-    for r in records:
-        route_counts[r.route] = route_counts.get(r.route, 0) + 1
-
-    payload = {
+    payload: dict[str, Any] = {
         "run_id": run_id,
         "mappings_assessed": len(records),
-        "route_summary": route_counts,
+        "route_summary": summary.route_counts,
         "diagnostics_count": len(all_diags),
-        "errors_count": sum(r.error_count for r in records),
+        "errors_count": sum(1 for d in all_diags if d.severity == ErrorSeverity.ERROR),
+        "corpus_summary": {
+            "completeness_status": summary.completeness_status,
+            "mappings_count": summary.mappings_count,
+            "packaged_mappings_count": summary.packaged_mappings_count,
+            "standalone_orphan_mappings_count": summary.standalone_orphan_mappings_count,
+            "reusable_mappings_count": summary.reusable_mappings_count,
+            "unused_reusable_mappings_count": summary.unused_reusable_mappings_count,
+            "packages_count": summary.packages_count,
+            "missing_package_mappings_count": summary.missing_package_mappings_count,
+            "missing_reusable_references_count": summary.missing_reusable_references_count,
+            "missing_references_count": summary.missing_references_count,
+            "orphan_mappings_count": summary.orphan_mappings_count,
+        },
+        "component_types": summary.component_type_counts,
         "dormant_pending_approval": [
             {"mapping": r.mapping_name, "artifact": r.artifact_id, "route_if_not_skipped": r.active_route}
             for r in records
@@ -772,7 +791,32 @@ def _cmd_assess(args: argparse.Namespace) -> int:
         "assessments": [r.to_row() for r in records],
         "diagnostics": [d.to_row() for d in all_diags],
     }
-    print(format_output(payload, args.format, fields=_parse_fields(args.fields)))
+    if summary.missing_references:
+        payload["missing_references"] = [
+            {
+                "artifact": ref.source_artifact,
+                "component": ref.component_name or "-",
+                "target": ref.target,
+                "reason": ref.reference_kind,
+            }
+            for ref in summary.missing_references
+        ]
+    if summary.standalone_orphan_mappings:
+        payload["standalone_orphan_mappings"] = [
+            {"artifact": art_id} for art_id in summary.standalone_orphan_mappings
+        ]
+    if summary.unused_reusable_mappings:
+        payload["unused_reusable_mappings"] = [
+            {"artifact": art_id} for art_id in summary.unused_reusable_mappings
+        ]
+    print(
+        format_output(
+            payload,
+            args.format,
+            fields=_parse_fields(args.fields),
+            list_keys=("assessments",),
+        )
+    )
     return 0
 
 
@@ -1268,6 +1312,8 @@ def _merge_shared_yaml(
     sources: dict[str, dict[str, Any]] = {}
     tables: dict[tuple[str, str], tuple[str, dict[str, Any], list[dict[str, Any]]]] = {}
     models: dict[str, dict[str, tuple[str, dict[str, Any]]]] = {}
+    seeds: dict[str, dict[str, tuple[str, dict[str, Any]]]] = {}
+    seed_global_owners: dict[str, tuple[str, str, dict[str, Any]]] = {}
     source_fk_meta: dict[tuple[str, str], dict[str, Any]] = {}
     model_fk_meta: dict[tuple[str, str], dict[str, Any]] = {}
     ordered = sorted(results, key=lambda item: (item[1].artifact_id, item[0].proposal_id))
@@ -1327,6 +1373,32 @@ def _merge_shared_yaml(
                 mkey = (folder, e["name"])
                 if mkey in mod_fk_reg:
                     model_fk_meta[mkey] = mod_fk_reg[mkey]
+        for folder, seed_entries in sorted((res.shared.get("seeds") or {}).items()):
+            sbucket = seeds.setdefault(folder, {})
+            for se in sorted(seed_entries, key=lambda item: str(item["name"])):
+                sname = str(se["name"])
+                sig = {
+                    "delimiter": str(se.get("delimiter") or ","),
+                    "columns": list(se.get("columns") or []),
+                }
+                prev_global = seed_global_owners.get(sname)
+                if prev_global is not None:
+                    prev_owner, prev_folder, prev_sig = prev_global
+                    if prev_folder != folder or prev_sig != sig:
+                        diag = ConversionDiagnostic.from_code(
+                            "ODI-GEN-008",
+                            source_artifact=m.artifact_id,
+                            component_name=sname,
+                            message=(
+                                f"Seed {sname} has conflicting definitions in {prev_owner} "
+                                f"(seeds/{prev_folder}/) and {m.artifact_id} (seeds/{folder}/)."
+                            ),
+                        )
+                        diags.append(diag)
+                        affected[id(diag)] = (prev_owner, m.artifact_id)
+                    continue
+                seed_global_owners[sname] = (m.artifact_id, folder, sig)
+                sbucket[sname] = (m.artifact_id, se)
 
     merged_catalog = RelationCatalog()
     for (schema, tname), meta in sorted(source_fk_meta.items()):
@@ -1430,6 +1502,19 @@ def _merge_shared_yaml(
                 relative_path=Path(f"models/marts/{folder}/_{folder}__models.yml"),
                 content=render_template("models.yml.j2", models=resolved_models),
                 file_kind="schema_yml",
+            )
+        )
+    for folder, sbucket in sorted(seeds.items()):
+        if not sbucket:
+            continue
+        files.append(
+            GeneratedFile(
+                relative_path=Path(f"seeds/{folder}/_seeds.yml"),
+                content=render_template(
+                    "seeds.yml.j2",
+                    seeds=[sbucket[k][1] for k in sorted(sbucket)],
+                ),
+                file_kind="seeds_yml",
             )
         )
     for path in sorted(extra_test_files):
@@ -2049,6 +2134,24 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                                 contested_diags_by_artifact.setdefault(m.artifact_id, []).append(diag)
                             else:
                                 shared_staging_content.setdefault(rel_low, (m.artifact_id, gf.content))
+                        elif gf.file_kind == "seed_csv":
+                            prev = shared_staging_content.get(rel_low)
+                            if prev is not None and prev[1] != gf.content:
+                                contested.add(rel_low)
+                                diag = ConversionDiagnostic.from_code(
+                                    "ODI-GEN-008",
+                                    source_artifact=m.artifact_id,
+                                    target_path=rel_posix,
+                                    message=(
+                                        f"Shared seed CSV {rel_posix} has different columns in {prev[0]} "
+                                        f"and {m.artifact_id}; nothing is written to it."
+                                    ),
+                                )
+                                all_diags.append(diag)
+                                contested_diags_by_artifact.setdefault(prev[0], []).append(diag)
+                                contested_diags_by_artifact.setdefault(m.artifact_id, []).append(diag)
+                            else:
+                                shared_staging_content.setdefault(rel_low, (m.artifact_id, gf.content))
                 except Exception as exc:
                     _record_mapping_failure(
                         m,
@@ -2071,6 +2174,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 
             def _is_shared_generated_file(gf: GeneratedFile) -> bool:
                 rel_low = Path(gf.relative_path).as_posix().lower()
+                if gf.file_kind == "seed_csv":
+                    return True
                 if rel_low in shared_staging_paths or rel_low in shared_rm_paths:
                     return True
                 return gf.file_kind == "data_test" and Path(gf.relative_path).name.lower().startswith(
@@ -2105,6 +2210,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     combined.files_written.extend(shared_sum.files_written)
                     combined.files_unchanged.extend(shared_sum.files_unchanged)
                     combined.files_skipped_human_edit.extend(shared_sum.files_skipped_human_edit)
+                    combined.files_preserved_seeds.extend(shared_sum.files_preserved_seeds)
                     combined.diagnostics.extend(shared_sum.diagnostics)
                 return combined
 
@@ -2429,7 +2535,14 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 skipped_human += [str(p) for p in dbt_summary.files_skipped_human_edit + dag_summary.files_skipped_human_edit]
                 cosmos_emitted += len(dag_summary.files_written) + len(dag_summary.files_unchanged)
 
-                emitted_paths = [str(p) for p in dbt_summary.files_written + dag_summary.files_written]
+                emitted_paths = [
+                    str(p)
+                    for p in (
+                        dbt_summary.files_written
+                        + dbt_summary.files_preserved_seeds
+                        + dag_summary.files_written
+                    )
+                ]
                 if dbt_group_slice(prop)[1]:
                     emitted_paths += staging_dag_paths
                 ledger.record_conversion(
@@ -2831,6 +2944,9 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                                 include_skipped=True,
                             )
                         )
+                        for seed_spec in mapping_lookup_seeds(m).values():
+                            expected_rel_paths.add(seed_spec.seed_rel_path)
+                            expected_rel_paths.add(seed_spec.seeds_yml_rel_path)
                     expected_rel_paths.update(
                         _collect_ledger_rel_paths(
                             ledger,
@@ -3282,6 +3398,70 @@ def _cmd_dag_manifests(args: argparse.Namespace) -> int:
     }
     print(format_output(report, args.format, fields=_parse_fields(args.fields), list_keys=("problems",)))
     return 1 if result.problems else 0
+
+
+def _cmd_verify_drift(args: argparse.Namespace) -> int:
+    """Read-only drift audit of generated dbt and Airflow DAG files against headers and IR."""
+    dbt_dir = Path(args.dbt_dir).expanduser().resolve()
+    if not dbt_dir.is_dir():
+        print(f"error: dbt directory not found: {args.dbt_dir}", file=sys.stderr)
+        return 2
+
+    dags_dir: Path | None = None
+    if args.airflow_dags_dir:
+        dags_dir = Path(args.airflow_dags_dir).expanduser().resolve()
+        if not dags_dir.is_dir():
+            print(
+                f"error: Airflow DAG directory not found: {args.airflow_dags_dir}",
+                file=sys.stderr,
+            )
+            return 2
+
+    ir_dir: Path | None = None
+    ir_index: IrSourceIndex | None = None
+    if args.ir_dir:
+        ir_dir = Path(args.ir_dir).expanduser().resolve()
+        if not ir_dir.is_dir():
+            print(f"error: IR directory not found: {args.ir_dir}", file=sys.stderr)
+            return 2
+        try:
+            mappings, _packages = _load_mappings_and_packages(ir_dir)
+            reusables = _load_reusable_mappings(ir_dir)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        ir_index = IrSourceIndex.from_ir(mappings, reusables)
+
+    report = audit_drift(
+        dbt_dir,
+        airflow_dags_dir=dags_dir,
+        ir_dir=ir_dir,
+        ir_index=ir_index,
+    )
+    counts = report.counts
+    payload: dict[str, Any] = {
+        "status": "DRIFT" if report.has_drift else "CLEAN",
+        "dbt_dir": str(report.dbt_dir),
+        "airflow_dags_dir": str(report.airflow_dags_dir) if report.airflow_dags_dir else "-",
+        "ir_dir": str(report.ir_dir) if report.ir_dir else "-",
+        "total_files": len(report.entries),
+        "tracked_files": report.tracked_count,
+        "clean": counts[DriftStatus.CLEAN],
+        "edited": counts[DriftStatus.EDITED],
+        "stale": counts[DriftStatus.STALE],
+        "stale_edited": counts[DriftStatus.STALE_EDITED],
+        "no_header": counts[DriftStatus.NO_HEADER],
+        "files": [entry.to_row() for entry in report.entries],
+    }
+    print(
+        format_output(
+            payload,
+            args.format,
+            fields=_parse_fields(args.fields),
+            list_keys=("files",),
+        )
+    )
+    return 1 if report.has_drift else 0
 
 
 def signoff_request_path(state_db: Path, request_sha256: str) -> Path:
@@ -3880,6 +4060,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_dm.add_argument("--format", choices=["toon", "json", "md"], default="toon")
     p_dm.add_argument("--fields", help="Comma-separated fields to project")
     p_dm.set_defaults(func=_cmd_dag_manifests)
+
+    p_vd = sub.add_parser(
+        "verify-drift",
+        help=(
+            "Read-only audit of generated .sql/.yml/.py files for manual edits and IR "
+            "source_sha256 staleness; exits 0 only when all tracked files are clean"
+        ),
+    )
+    p_vd.add_argument("--dbt-dir", required=True, help="Generated dbt-core v1 project directory")
+    p_vd.add_argument(
+        "--airflow-dags-dir",
+        default=None,
+        help="Optional separate Airflow DAG directory",
+    )
+    p_vd.add_argument(
+        "--ir-dir",
+        default=None,
+        help="Optional normalized IR directory to check source_sha256 staleness",
+    )
+    p_vd.add_argument("--format", choices=["toon", "json", "md"], default="toon")
+    p_vd.add_argument("--fields", help="Comma-separated fields to project")
+    p_vd.set_defaults(func=_cmd_verify_drift)
 
     p_so = sub.add_parser(
         "signoff",

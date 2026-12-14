@@ -27,6 +27,20 @@ from odi2dbt.models.proposal import HierarchyProposal
 
 _HASH_PLACEHOLDER = "__CONTENT_HASH_PLACEHOLDER__"
 _HASH_LINE_RE = re.compile(r"^(?:--|#) Content-SHA256:\s*([0-9a-f]{64})\s*$", re.MULTILINE)
+_ANY_HASH_LINE_RE = re.compile(r"^(?:--|#) Content-SHA256:[ \t]*(.*)$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class ProvenanceHeader:
+    has_hash_marker: bool
+    hash_valid: bool
+    recorded_hash: str = ""
+    folder: str = ""
+    package: str = ""
+    mapping: str = ""
+    reusable_mapping: str = ""
+    datastore: str = ""
+    source_sha256: str = ""
 
 
 class PathContainmentError(ValueError):
@@ -263,6 +277,78 @@ def has_stale_content_hash(text: str) -> bool:
     return hashlib.sha256(reconstructed.encode("utf-8")).hexdigest() != recorded
 
 
+def parse_provenance_header(text: str) -> ProvenanceHeader:
+    """Parse odi2dbt provenance metadata and verify the Content-SHA256 header."""
+    match = _HASH_LINE_RE.search(text)
+    if match is not None:
+        recorded_hash = match.group(1)
+        reconstructed = text[: match.start(1)] + _HASH_PLACEHOLDER + text[match.end(1) :]
+        hash_valid = hashlib.sha256(reconstructed.encode("utf-8")).hexdigest() == recorded_hash
+        header_block = text[: match.start()]
+    else:
+        any_match = _ANY_HASH_LINE_RE.search(text)
+        if any_match is None:
+            return ProvenanceHeader(has_hash_marker=False, hash_valid=False)
+        recorded_hash = any_match.group(1).strip()
+        hash_valid = False
+        header_block = text[: any_match.start()]
+
+    folder = ""
+    package = ""
+    mapping = ""
+    reusable_mapping = ""
+    datastore = ""
+    source_sha256 = ""
+
+    for line in header_block.splitlines():
+        if line.startswith("--"):
+            rest = line[2:].lstrip(" \t")
+        elif line.startswith("#"):
+            rest = line[1:].lstrip(" \t")
+        else:
+            continue
+
+        if not rest.startswith("Source:"):
+            continue
+        meta = escaping.unescape_jinja_text(rest[len("Source:") :].strip())
+        for part in meta.split(" | "):
+            seg = part.strip()
+            if seg.startswith("SHA256:"):
+                val = seg[len("SHA256:") :].strip()
+                source_sha256 = "" if val == "-" else val
+            elif seg.startswith("Source SHA256:"):
+                val = seg[len("Source SHA256:") :].strip()
+                source_sha256 = "" if val == "-" else val
+            else:
+                key, sep, val = seg.partition("=")
+                if not sep:
+                    continue
+                k = key.strip()
+                v = val.strip()
+                if k == "folder":
+                    folder = v
+                elif k == "package":
+                    package = "" if v == "-" else v
+                elif k == "mapping":
+                    mapping = v
+                elif k == "reusable_mapping":
+                    reusable_mapping = v
+                elif k == "datastore":
+                    datastore = v
+
+    return ProvenanceHeader(
+        has_hash_marker=True,
+        hash_valid=hash_valid,
+        recorded_hash=recorded_hash,
+        folder=folder,
+        package=package,
+        mapping=mapping,
+        reusable_mapping=reusable_mapping,
+        datastore=datastore,
+        source_sha256=source_sha256,
+    )
+
+
 def safe_resolve_target(root_dir: Path, relative_path: Path, *, source_artifact: str = "-") -> Path:
     """Resolve root_dir / relative_path and block path traversal or symlink escapes (ODI-SEC-003)."""
     root_resolved = root_dir.expanduser().resolve()
@@ -311,6 +397,7 @@ class EmitSummary:
     files_written: list[Path] = field(default_factory=list)
     files_unchanged: list[Path] = field(default_factory=list)
     files_skipped_human_edit: list[Path] = field(default_factory=list)
+    files_preserved_seeds: list[Path] = field(default_factory=list)
     diagnostics: list[ConversionDiagnostic] = field(default_factory=list)
 
 
@@ -355,6 +442,20 @@ def emit_files(
             current = dest.read_text(encoding="utf-8", errors="replace")
             if current == stamped:
                 summary.files_unchanged.append(dest)
+                continue
+            if gf.file_kind == "seed_csv":
+                summary.files_preserved_seeds.append(dest)
+                summary.diagnostics.append(
+                    ConversionDiagnostic.from_code(
+                        "ODI-SED-003",
+                        source_artifact=source_artifact,
+                        target_path=str(gf.relative_path),
+                        message=(
+                            f"Preserved existing user-supplied seed CSV '{gf.relative_path}' "
+                            "without overwriting."
+                        ),
+                    )
+                )
                 continue
             if not force and is_human_edited(dest):
                 summary.files_skipped_human_edit.append(dest)
@@ -511,6 +612,19 @@ def _parse_selector_entry(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _parse_seed_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    cfg = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+    delimiter = str(cfg.get("delimiter") or ",")
+    col_types = cfg.get("column_types") if isinstance(cfg.get("column_types"), dict) else {}
+    columns = [{"name": str(k), "data_type": str(v)} for k, v in col_types.items()]
+    return {
+        "name": str(entry["name"]),
+        "description": str(entry.get("description") or ""),
+        "delimiter": delimiter,
+        "columns": columns,
+    }
+
+
 def merge_with_existing_project_files(
     root_dir: Path,
     files: list[GeneratedFile],
@@ -534,7 +648,8 @@ def merge_with_existing_project_files(
         is_selectors = rel == Path("selectors.yml")
         is_sources = gf.file_kind == "source_yml"
         is_models = gf.file_kind == "schema_yml" and rel.name.endswith("__models.yml")
-        if not (is_project or is_selectors or is_sources or is_models):
+        is_seeds = gf.file_kind == "seeds_yml"
+        if not (is_project or is_selectors or is_sources or is_models or is_seeds):
             merged.append(gf)
             continue
 
@@ -648,6 +763,18 @@ def merge_with_existing_project_files(
             content = render_template(
                 "models.yml.j2",
                 models=[models_by_name[k] for k in sorted(models_by_name)],
+            )
+            merged.append(GeneratedFile(relative_path=rel, content=content, file_kind=gf.file_kind))
+        elif is_seeds:
+            seeds_by_name: dict[str, dict[str, Any]] = {}
+            for doc in (old_doc, new_doc):
+                for entry in doc.get("seeds") or []:
+                    if isinstance(entry, dict) and entry.get("name"):
+                        parsed = _parse_seed_entry(entry)
+                        seeds_by_name[parsed["name"]] = parsed
+            content = render_template(
+                "seeds.yml.j2",
+                seeds=[seeds_by_name[k] for k in sorted(seeds_by_name)],
             )
             merged.append(GeneratedFile(relative_path=rel, content=content, file_kind=gf.file_kind))
 

@@ -1,6 +1,13 @@
 """Graph lineage and complexity assessment modules for odi2dbt."""
 
-from odi2dbt.analyze.complexity import AssessmentRecord, assess_mapping
+from odi2dbt.analyze.complexity import (
+    AssessmentRecord,
+    CompletenessStatus,
+    CorpusAssessmentSummary,
+    MissingCorpusReference,
+    assess_corpus,
+    assess_mapping,
+)
 from odi2dbt.analyze.graph import ComponentGraph, build_component_graph
 from odi2dbt.analyze.token_budget import (
     ChunkedIR,
@@ -14,8 +21,12 @@ from odi2dbt.analyze.token_budget import (
 __all__ = [
     "AssessmentRecord",
     "ChunkedIR",
+    "CompletenessStatus",
     "ComponentGraph",
+    "CorpusAssessmentSummary",
     "LiteralRedactor",
+    "MissingCorpusReference",
+    "assess_corpus",
     "assess_mapping",
     "build_component_graph",
     "chunk_mapping_ir",

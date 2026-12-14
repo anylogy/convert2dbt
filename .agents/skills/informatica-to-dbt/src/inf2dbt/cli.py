@@ -17,8 +17,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from inf2dbt.analyze.complexity import assess_corpus, estimate_pruned_tokens
+from inf2dbt.analyze.complexity import assess_corpus, estimate_pruned_tokens, summarize_corpus
 from inf2dbt.analyze.graph import detect_stateful_local_variables
+from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup
 from inf2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir, prune_mapping_ir
 from inf2dbt.convert.cosmos_emitter import (
     DEFAULT_DBT_EXECUTABLE_PATH,
@@ -157,7 +158,12 @@ from inf2dbt.validate.dbt_validator import (
     run_dbt_compile,
     run_offline_duckdb_explain,
 )
-from inf2dbt.validate.provenance_check import check_provenance_hashes
+from inf2dbt.validate.provenance_check import (
+    DriftStatus,
+    IrSourceIndex,
+    audit_drift,
+    check_provenance_hashes,
+)
 from inf2dbt.validate.recce_runner import run_recce_checks
 from inf2dbt.validate.static_validator import validate_project_directory
 
@@ -206,6 +212,16 @@ _DEFAULT_RECONCILE_FIELDS = [
     "source_rows",
     "target_rows",
     "mismatches",
+]
+
+_DEFAULT_DRIFT_FIELDS = [
+    "path",
+    "status",
+    "root",
+    "source_artifact",
+    "header_source_sha256",
+    "ir_source_sha256",
+    "reason",
 ]
 
 
@@ -452,6 +468,12 @@ def _find_validate_orphans(
         expected = _expected_paths_from_proposals(
             root, proposals, airflow_dags_dir=airflow_dags_dir
         )
+        for m in mappings or ():
+            for n in m.nodes:
+                ff = assess_flatfile_lookup(m, n)
+                if ff.eligible_for_seed and ff.seed_rel_path and ff.seeds_yml_rel_path:
+                    expected.add(ff.seed_rel_path)
+                    expected.add(ff.seeds_yml_rel_path)
         orphans.extend(find_orphaned_files(root, expected))
         if airflow_dags_dir is not None:
             dags_root = airflow_dags_dir.expanduser().resolve()
@@ -730,8 +752,10 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
 def _cmd_assess(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
     ir_dir = Path(args.ir_dir)
-    mappings, _workflows = load_ir_directory(ir_dir)
-    assessments, diagnostics = assess_corpus(mappings, max_tokens=args.max_tokens)
+    mappings, workflows = load_ir_directory(ir_dir)
+    assessments, mapping_diagnostics = assess_corpus(mappings, max_tokens=args.max_tokens)
+    summary, completeness_diagnostics = summarize_corpus(mappings, workflows, assessments)
+    diagnostics = [*mapping_diagnostics, *completeness_diagnostics]
 
     dbt_ver = detect_dbt_version()
     prompt_ver, prompt_hash = prompt_pack_metadata()
@@ -754,11 +778,44 @@ def _cmd_assess(args: argparse.Namespace) -> int:
     fields = parse_fields(args.fields) or _DEFAULT_ASSESS_FIELDS
     rows = project_rows([_assessment_to_row(a) for a in assessments], fields)
 
+    corpus_summary_dict: dict[str, Any] = {
+        "completeness_status": summary.completeness_status,
+        "workflows_count": summary.workflows_count,
+        "mappings_count": summary.mappings_count,
+        "session_tasks_count": summary.session_tasks_count,
+        "missing_session_definitions_count": summary.missing_session_definitions_count,
+        "missing_mappings_count": summary.missing_mappings_count,
+        "missing_references_count": summary.missing_references_count,
+        "orphan_mappings_count": summary.orphan_mappings_count,
+        "diagnostics_count": len(diagnostics),
+        "errors_count": sum(1 for d in diagnostics if d.severity == ErrorSeverity.ERROR),
+    }
+
     payload: dict[str, Any] = {
         "assessments": rows,
+        "corpus_summary": corpus_summary_dict,
+        "route_summary": summary.route_counts,
+        "transformation_types": summary.transformation_type_counts,
     }
+    if summary.missing_references:
+        payload["missing_references"] = [
+            {
+                "workflow": ref.workflow_artifact_id,
+                "task": ref.task_instance_name,
+                "session": ref.session_name or "-",
+                "mapping": ref.mapping_name or "-",
+                "reason": ref.reason,
+            }
+            for ref in summary.missing_references
+        ]
+    if summary.orphan_mappings:
+        payload["orphan_mappings"] = [
+            {"artifact": art_id} for art_id in summary.orphan_mappings
+        ]
     if args.include_diagnostics and diagnostics:
         payload["diagnostics"] = [_diagnostic_to_row(d) for d in diagnostics]
+    elif completeness_diagnostics:
+        payload["diagnostics"] = [_diagnostic_to_row(d) for d in completeness_diagnostics]
 
     fmt: OutputFormat = args.format
     print(format_output(payload, fmt=fmt))
@@ -3308,6 +3365,65 @@ def _cmd_dag_manifests(args: argparse.Namespace) -> int:
     return 1 if result.problems else 0
 
 
+def _cmd_verify_drift(args: argparse.Namespace) -> int:
+    """Read-only drift audit of generated dbt and Airflow DAG files against headers and IR."""
+    dbt_dir = Path(args.dbt_dir).expanduser().resolve()
+    if not dbt_dir.is_dir():
+        print(f"error: dbt directory not found: {args.dbt_dir}", file=sys.stderr)
+        return 2
+
+    dags_dir: Path | None = None
+    if args.airflow_dags_dir:
+        dags_dir = Path(args.airflow_dags_dir).expanduser().resolve()
+        if not dags_dir.is_dir():
+            print(
+                f"error: Airflow DAG directory not found: {args.airflow_dags_dir}",
+                file=sys.stderr,
+            )
+            return 2
+
+    ir_dir: Path | None = None
+    ir_index: IrSourceIndex | None = None
+    if args.ir_dir:
+        ir_dir = Path(args.ir_dir).expanduser().resolve()
+        if not ir_dir.is_dir():
+            print(f"error: IR directory not found: {args.ir_dir}", file=sys.stderr)
+            return 2
+        try:
+            mappings, workflows = load_ir_directory(ir_dir)
+            mapplets = load_ir_mapplets(ir_dir)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        ir_index = IrSourceIndex.from_ir(mappings, workflows, mapplets)
+
+    report = audit_drift(
+        dbt_dir,
+        airflow_dags_dir=dags_dir,
+        ir_dir=ir_dir,
+        ir_index=ir_index,
+    )
+    counts = report.counts
+    fields = parse_fields(args.fields) or _DEFAULT_DRIFT_FIELDS
+    rows = project_rows([entry.to_row() for entry in report.entries], fields)
+    payload: dict[str, Any] = {
+        "status": "DRIFT" if report.has_drift else "CLEAN",
+        "dbt_dir": str(report.dbt_dir),
+        "airflow_dags_dir": str(report.airflow_dags_dir) if report.airflow_dags_dir else "-",
+        "ir_dir": str(report.ir_dir) if report.ir_dir else "-",
+        "total_files": len(report.entries),
+        "tracked_files": report.tracked_count,
+        "clean": counts[DriftStatus.CLEAN],
+        "edited": counts[DriftStatus.EDITED],
+        "stale": counts[DriftStatus.STALE],
+        "stale_edited": counts[DriftStatus.STALE_EDITED],
+        "no_header": counts[DriftStatus.NO_HEADER],
+        "files": rows,
+    }
+    print(format_output(payload, fmt=args.format))
+    return 1 if report.has_drift else 0
+
+
 def _dag_deployment_kwargs(args: argparse.Namespace) -> dict[str, str]:
     """Deployment settings of the generated DAGs from `convert` (#88); defaults when absent."""
     return {
@@ -3881,6 +3997,30 @@ def build_parser() -> argparse.ArgumentParser:
         "--format", choices=("toon", "json", "md"), default="toon", help="Output format."
     )
     p_dm.set_defaults(handler=_cmd_dag_manifests)
+
+    p_vd = subparsers.add_parser(
+        "verify-drift",
+        help=(
+            "Read-only audit of generated .sql/.yml/.py files for manual edits and IR "
+            "source_sha256 staleness; exits 0 only when all tracked files are clean."
+        ),
+    )
+    p_vd.add_argument("--dbt-dir", required=True, help="Generated dbt project directory.")
+    p_vd.add_argument(
+        "--airflow-dags-dir",
+        default=None,
+        help="Optional separate Airflow DAG directory.",
+    )
+    p_vd.add_argument(
+        "--ir-dir",
+        default=None,
+        help="Optional normalized IR directory to check Source SHA256 staleness.",
+    )
+    p_vd.add_argument(
+        "--format", choices=("toon", "json", "md"), default="toon", help="Output format."
+    )
+    p_vd.add_argument("--fields", default=None, help="Comma-separated columns to project.")
+    p_vd.set_defaults(handler=_cmd_verify_drift)
 
     return parser
 

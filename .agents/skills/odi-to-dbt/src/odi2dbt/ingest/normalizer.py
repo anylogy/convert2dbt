@@ -891,6 +891,21 @@ def _extract_mapping_ir(
                 comp_props[pname] = val
             if pname and pexpr is not None:
                 prop_exprs[pname] = pexpr
+        if table_row and (ctype == "FILE" or (technology or "").upper() == "FILE"):
+            for snp_field, prop_key in (
+                ("FileFormat", "FILE_FORMAT"),
+                ("FileSepField", "FILE_SEP_FIELD"),
+                ("FileFirstRow", "FILE_FIRST_ROW"),
+                ("FileEncField", "FILE_ENC_FIELD"),
+                ("FileDecSep", "FILE_DEC_SEP"),
+                ("FileNullValue", "FILE_NULL_VALUE"),
+                ("FileSepRow", "FILE_SEP_ROW"),
+            ):
+                raw_fval = table_row.get(snp_field)
+                if raw_fval is not None:
+                    cleaned_fval = raw_fval.strip()
+                    if cleaned_fval and cleaned_fval.lower() != "null":
+                        comp_props.setdefault(prop_key, cleaned_fval)
         if ctype == "REUSABLEMAPPING":
             rm_bind = reumap_by_comp.get(cid)
             for container in (rm_bind, raw_comp):

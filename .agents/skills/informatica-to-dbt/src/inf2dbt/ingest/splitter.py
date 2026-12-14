@@ -17,6 +17,7 @@ from inf2dbt.ingest.xml_loader import (
     XmlLoadError,
     load_powermart_xml,
     normalize_text,
+    strip_xml_attribute_boms,
 )
 from inf2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
 from inf2dbt.models.ir import (
@@ -31,6 +32,7 @@ from inf2dbt.models.ir import (
     WorkflowIR,
     WorkflowLinkIR,
     WorkflowTaskIR,
+    is_truthy_infa_flag,
     normalize_port_type,
 )
 
@@ -40,6 +42,23 @@ _TASKINSTANCE_FLAGS = (
     "TREAT_INPUTLINK_AS_AND",
     "ISENABLED",
 )
+
+_CUSTOM_TEMPLATE_NODE_TYPES: dict[str, str] = {
+    "union transformation": "Union Transformation",
+    "union": "Union Transformation",
+    "java transformation": "Java Transformation",
+    "java": "Java Transformation",
+    "http transformation": "HTTP Transformation",
+    "http": "HTTP Transformation",
+    "sql transformation": "SQL Transformation",
+    "sql": "SQL Transformation",
+    "unstructured data": "Unstructured Data Transformation",
+    "unstructured data transformation": "Unstructured Data Transformation",
+    "data masking": "Data Masking Transformation",
+    "data masking transformation": "Data Masking Transformation",
+    "web services consumer": "Web Services Consumer",
+    "web services consumer transformation": "Web Services Consumer",
+}
 
 
 def _safe_int(val: str | None) -> int | None:
@@ -113,6 +132,7 @@ class FolderCatalog:
     sources: dict[str, SourceCatalogEntry] = field(default_factory=dict)
     targets: dict[str, TargetCatalogEntry] = field(default_factory=dict)
     reusable_transformations: dict[str, NodeIR] = field(default_factory=dict)
+    reusable_tasks: dict[str, dict[str, str]] = field(default_factory=dict)
     mapplets: dict[str, MappletIR] = field(default_factory=dict)
     shortcuts: dict[str, ShortcutEntry] = field(default_factory=dict)
     sessions: list[SessionSpec] = field(default_factory=list)
@@ -231,6 +251,7 @@ def _parse_transformation_elem(elem: etree._Element) -> NodeIR:
             if out_field not in targets:
                 targets.append(out_field)
 
+    node_type_lower = node_type.strip().lower()
     ports: list[PortIR] = []
     for tf in elem.findall("TRANSFORMFIELD"):
         raw_pt = tf.attrib.get("PORTTYPE")
@@ -246,15 +267,68 @@ def _parse_transformation_elem(elem: etree._Element) -> NodeIR:
             if len(dep_targets) == 1:
                 ref_field = dep_targets[0]
         expr_type = tf.attrib.get("EXPRESSIONTYPE") or None
-        rank_attr = (
-            tf.attrib.get("RANKPORT") or tf.attrib.get("IS_RANK_PORT") or ""
-        ).strip().upper()
+
+        field_attrs: dict[str, str] = {}
+        for child in tf:
+            if child.tag in ("TRANSFORMFIELDATTR", "FIELDATTRIBUTE"):
+                fa_name = child.attrib.get("NAME", "").strip()
+                if fa_name:
+                    field_attrs[fa_name] = normalize_text(child.attrib.get("VALUE", ""))
+        field_attrs_lower = {k.lower(): v for k, v in field_attrs.items()}
+
+        input_group_name = (tf.attrib.get("INPUTGROUPNAME") or "").strip()
+        group_name = (
+            (tf.attrib.get("GROUP") or "").strip()
+            or input_group_name
+            or (tf.attrib.get("OUTPUTGROUP") or "").strip()
+            or (tf.attrib.get("MAPPLETGROUP") or "").strip()
+            or None
+        )
+
         pt_tokens = {tok.strip() for tok in (raw_pt or "").upper().split("/") if tok.strip()}
         is_rank_port = (
-            rank_attr in ("YES", "TRUE", "1", "Y")
+            is_truthy_infa_flag(tf.attrib.get("RANKPORT"))
+            or is_truthy_infa_flag(tf.attrib.get("IS_RANK_PORT"))
+            or is_truthy_infa_flag(field_attrs_lower.get("rank port"))
+            or is_truthy_infa_flag(field_attrs_lower.get("rankport"))
+            or is_truthy_infa_flag(field_attrs_lower.get("is rank port"))
+            or is_truthy_infa_flag(field_attrs_lower.get("is_rank_port"))
             or "RANK" in pt_tokens
             or (expr_type or "").strip().upper() in ("RANKPORT", "RANK")
         )
+        is_master = (
+            "MASTER" in pt_tokens
+            or is_truthy_infa_flag(tf.attrib.get("MASTER"))
+            or is_truthy_infa_flag(tf.attrib.get("ISMASTER"))
+            or is_truthy_infa_flag(field_attrs_lower.get("master"))
+            or is_truthy_infa_flag(field_attrs_lower.get("is master"))
+            or is_truthy_infa_flag(field_attrs_lower.get("master port"))
+            or is_truthy_infa_flag(field_attrs_lower.get("ismaster"))
+            or (
+                node_type_lower == "joiner"
+                and (
+                    input_group_name.upper() == "MASTER"
+                    or (group_name or "").upper() == "MASTER"
+                )
+            )
+        )
+        is_sort_key = (
+            is_truthy_infa_flag(tf.attrib.get("ISSORTKEY"))
+            or is_truthy_infa_flag(tf.attrib.get("SORTKEY"))
+            or is_truthy_infa_flag(field_attrs_lower.get("sort key"))
+            or is_truthy_infa_flag(field_attrs_lower.get("is sort key"))
+            or is_truthy_infa_flag(field_attrs_lower.get("issortkey"))
+            or is_truthy_infa_flag(field_attrs_lower.get("sortkey"))
+        )
+        sort_direction: str | None = None
+        if is_sort_key:
+            sort_direction = (
+                (tf.attrib.get("SORTDIRECTION") or "").strip()
+                or (field_attrs_lower.get("sort direction") or "").strip()
+                or (field_attrs_lower.get("sortdirection") or "").strip()
+                or None
+            )
+
         ports.append(
             PortIR(
                 name=port_name,
@@ -266,14 +340,13 @@ def _parse_transformation_elem(elem: etree._Element) -> NodeIR:
                 expression=expr if expr != "" else None,
                 expression_type=expr_type,
                 default_value=default_val,
-                group_name=(
-                    tf.attrib.get("GROUP")
-                    or tf.attrib.get("OUTPUTGROUP")
-                    or tf.attrib.get("MAPPLETGROUP")
-                    or None
-                ),
+                group_name=group_name,
                 ref_field=ref_field,
                 rank_port=is_rank_port,
+                master_port=is_master,
+                sort_key=is_sort_key,
+                sort_direction=sort_direction,
+                field_attributes=field_attrs,
             )
         )
 
@@ -282,6 +355,7 @@ def _parse_transformation_elem(elem: etree._Element) -> NodeIR:
         attr_name = ta.attrib.get("NAME", "")
         if attr_name:
             attrs[attr_name] = normalize_text(ta.attrib.get("VALUE", ""))
+    attrs.update(_extract_flatfile_attrs(elem))
 
     if template_name:
         attrs["template_name"] = template_name
@@ -292,18 +366,20 @@ def _parse_transformation_elem(elem: etree._Element) -> NodeIR:
         if len(dep_targets) > 1:
             attrs[f"field_dependency_conflict:{in_key}"] = ", ".join(dep_targets)
 
-    # PowerCenter exports Union Transformations as TYPE="Custom Transformation"
-    # with TEMPLATENAME="Union Transformation" (TEMPLATEID="303001").
-    is_union_template = template_name.lower() == "union transformation"
-    if (
-        not is_union_template
-        and not template_name
-        and attrs.get("Module Identifier", "").strip().lower() == "pmunionfunc"
-        and attrs.get("Function Identifier", "").strip().lower() == "pmuniontransform"
-    ):
-        is_union_template = True
-    if node_type.strip().lower() == "custom transformation" and is_union_template:
-        node_type = "Union Transformation"
+    # PowerCenter exports Union, Java, HTTP, SQL, Unstructured Data, Data Masking,
+    # and Web Services Consumer as TYPE="Custom Transformation" with TEMPLATENAME.
+    if node_type_lower == "custom transformation":
+        norm_template = " ".join(template_name.split()).lower()
+        unwrapped = _CUSTOM_TEMPLATE_NODE_TYPES.get(norm_template)
+        if (
+            unwrapped is None
+            and not norm_template
+            and attrs.get("Module Identifier", "").strip().lower() == "pmunionfunc"
+            and attrs.get("Function Identifier", "").strip().lower() == "pmuniontransform"
+        ):
+            unwrapped = "Union Transformation"
+        if unwrapped is not None:
+            node_type = unwrapped
 
     for grp in elem.findall("GROUP"):
         grp_name = grp.attrib.get("NAME", "")
@@ -483,6 +559,24 @@ def _build_transformation_instance_node(
         merged_t_attrs = dict(template.attributes)
         if hdr.tableattrs:
             merged_t_attrs.update(hdr.tableattrs)
+        if (
+            template.node_type == "Lookup Procedure"
+            and merged_t_attrs.get("Source Type", "").strip().lower() in ("flat file", "flatfile")
+            and "flatfile_delimited" not in merged_t_attrs
+        ):
+            lkp_tbl = merged_t_attrs.get("Lookup table name", "").strip()
+            src_match = catalog.sources.get(lkp_tbl) or next(
+                (
+                    s
+                    for sname, s in catalog.sources.items()
+                    if sname.lower() == lkp_tbl.lower()
+                ),
+                None,
+            )
+            if src_match is not None:
+                for k, v in src_match.attributes.items():
+                    if k.startswith("flatfile_") or k == "database_type":
+                        merged_t_attrs.setdefault(k, v)
         return template.model_copy(
             deep=True,
             update={
@@ -728,6 +822,38 @@ def _parse_mapping_elem(
     )
 
 
+def _parse_task_attrs(task_el: etree._Element) -> dict[str, str]:
+    """Extract ATTRIBUTE, EXECORDER-sorted VALUEPAIR commands, and TIMER metadata from a TASK."""
+    t_attrs: dict[str, str] = {}
+    for attr in task_el.findall("ATTRIBUTE"):
+        ak = attr.attrib.get("NAME", "")
+        av = normalize_text(attr.attrib.get("VALUE", ""))
+        if ak and av != "":
+            t_attrs[ak] = av
+    indexed_vps: list[tuple[int, int, int, etree._Element]] = []
+    for idx, vp in enumerate(task_el.findall("VALUEPAIR")):
+        order = _safe_int(vp.attrib.get("EXECORDER"))
+        indexed_vps.append((0 if order is not None else 1, order or 0, idx, vp))
+    indexed_vps.sort(key=lambda item: (item[0], item[1], item[2]))
+    for _, _, _, vp in indexed_vps:
+        vk = vp.attrib.get("NAME", "")
+        vv = normalize_text(vp.attrib.get("VALUE", ""))
+        if vk:
+            t_attrs[f"command:{vk}"] = vv
+    timer_el = task_el.find("TIMER")
+    if timer_el is not None:
+        for tk, tv in timer_el.attrib.items():
+            if tv != "":
+                t_attrs[f"timer_{tk.lower()}"] = normalize_text(tv)
+        for child in timer_el.iter():
+            if child is timer_el or not isinstance(child.tag, str):
+                continue
+            for ck, cv in child.attrib.items():
+                if cv != "":
+                    t_attrs[f"timer_{child.tag.lower()}_{ck.lower()}"] = normalize_text(cv)
+    return t_attrs
+
+
 def _parse_workflow_elem(
     elem: etree._Element,
     *,
@@ -735,6 +861,7 @@ def _parse_workflow_elem(
     source_sha256: str,
     folder_name: str,
     folder_sessions_by_name: dict[str, SessionSpec],
+    folder_tasks_by_name: Mapping[str, dict[str, str]] | None = None,
 ) -> tuple[WorkflowIR, list[SessionSpec]]:
     workflow_name = elem.attrib.get("NAME", "")
 
@@ -765,32 +892,25 @@ def _parse_workflow_elem(
     local_tasks: dict[str, dict[str, str]] = {}
     for task_el in elem.findall("TASK"):
         t_name = task_el.attrib.get("NAME", "")
-        t_attrs: dict[str, str] = {}
-        for attr in task_el.findall("ATTRIBUTE"):
-            ak = attr.attrib.get("NAME", "")
-            av = normalize_text(attr.attrib.get("VALUE", ""))
-            if ak and av != "":
-                t_attrs[ak] = av
-        for vp in task_el.findall("VALUEPAIR"):
-            vk = vp.attrib.get("NAME", "")
-            vv = normalize_text(vp.attrib.get("VALUE", ""))
-            if vk:
-                t_attrs[f"command:{vk}"] = vv
-        local_tasks[t_name] = t_attrs
+        if t_name:
+            local_tasks[t_name] = _parse_task_attrs(task_el)
+    folder_tasks = folder_tasks_by_name or {}
 
     tasks: list[WorkflowTaskIR] = []
     for ti in elem.findall("TASKINSTANCE"):
         inst_name = ti.attrib.get("NAME", "")
         task_type = ti.attrib.get("TASKTYPE", "")
-        task_name = ti.attrib.get("TASKNAME", inst_name)
+        raw_task_name = ti.attrib.get("TASKNAME", "")
+        task_name = raw_task_name or inst_name
+        is_reusable = ti.attrib.get("REUSABLE", "NO").upper() == "YES"
         attrs: dict[str, str] = {}
-        if task_name in local_tasks:
-            attrs.update(local_tasks[task_name])
-        for attr in ti.findall("ATTRIBUTE"):
-            ak = attr.attrib.get("NAME", "")
-            av = normalize_text(attr.attrib.get("VALUE", ""))
-            if ak and av != "":
-                attrs[ak] = av
+        if is_reusable:
+            task_def = folder_tasks.get(task_name) or local_tasks.get(task_name)
+        else:
+            task_def = local_tasks.get(task_name) or folder_tasks.get(task_name)
+        if task_def:
+            attrs.update(task_def)
+        attrs.update(_parse_task_attrs(ti))
         for flag in _TASKINSTANCE_FLAGS:
             if flag in ti.attrib:
                 attrs[flag] = ti.attrib[flag].strip()
@@ -807,6 +927,8 @@ def _parse_workflow_elem(
             WorkflowTaskIR(
                 instance_name=inst_name,
                 task_type=task_type,
+                task_name=raw_task_name or None,
+                reusable=is_reusable,
                 mapping_name=mapping_name,
                 session_name=session_name,
                 attributes=attrs,
@@ -852,6 +974,9 @@ def split_powermart_xml(loaded: LoadedXml) -> SplitBundle:
         source_sha256=loaded.sha256,
         detected_encoding=loaded.detected_encoding,
         diagnostics=list(loaded.diagnostics),
+    )
+    bundle.diagnostics.extend(
+        strip_xml_attribute_boms(loaded.root, source_artifact=str(loaded.path))
     )
 
     root_tag = (
@@ -916,6 +1041,11 @@ def split_powermart_xml(loaded: LoadedXml) -> SplitBundle:
             catalog.mapplets[mp.mapplet_name] = mp
             bundle.mapplets.append(mp)
 
+        for task_el in folder_el.findall("TASK"):
+            t_name = task_el.attrib.get("NAME", "")
+            if t_name:
+                catalog.reusable_tasks[t_name] = _parse_task_attrs(task_el)
+
         folder_sessions_by_name: dict[str, SessionSpec] = {}
         for sess_el in folder_el.findall("SESSION"):
             spec = _parse_session_elem(sess_el, folder_name=folder_name)
@@ -939,6 +1069,7 @@ def split_powermart_xml(loaded: LoadedXml) -> SplitBundle:
                 source_sha256=bundle.source_sha256,
                 folder_name=folder_name,
                 folder_sessions_by_name=folder_sessions_by_name,
+                folder_tasks_by_name=catalog.reusable_tasks,
             )
             bundle.workflows.append(wf)
             catalog.sessions.extend(embedded_sessions)

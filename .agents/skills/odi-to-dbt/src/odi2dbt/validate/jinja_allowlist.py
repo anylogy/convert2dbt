@@ -43,11 +43,14 @@ ALLOWED_ATTRIBUTES: dict[str, frozenset[str]] = {
 
 ALLOWED_CONFIG_KEYS = frozenset(
     {
+        "column_types",
         "contract",
+        "delimiter",
         "docs",
         "enabled",
         "meta",
         "materialized",
+        "quote_columns",
         "tags",
         "on_schema_change",
         "unique_key",

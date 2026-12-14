@@ -57,6 +57,7 @@ def _merge_folder_catalogs(bundles: list[SplitBundle]) -> dict[str, FolderCatalo
             merged.sources.update(cat.sources)
             merged.targets.update(cat.targets)
             merged.reusable_transformations.update(cat.reusable_transformations)
+            merged.reusable_tasks.update(cat.reusable_tasks)
             merged.mapplets.update(cat.mapplets)
             merged.shortcuts.update(cat.shortcuts)
             merged.sessions.extend(cat.sessions)
@@ -514,7 +515,30 @@ def normalize_bundles(
     for bundle in bundles:
         diagnostics.extend(bundle.diagnostics)
 
-    all_workflows = [wf for bundle in bundles for wf in bundle.workflows]
+    all_workflows: list[WorkflowIR] = []
+    for bundle in bundles:
+        for wf in bundle.workflows:
+            folder_cat = global_folders.get(wf.folder_name)
+            if folder_cat and folder_cat.reusable_tasks:
+                updated_tasks = []
+                changed_wf = False
+                for task in wf.tasks:
+                    lookup_name = task.task_name or task.instance_name
+                    reusable_attrs = (
+                        folder_cat.reusable_tasks.get(lookup_name) if task.reusable else None
+                    )
+                    if reusable_attrs:
+                        merged_attrs = {**reusable_attrs, **task.attributes}
+                        if merged_attrs != task.attributes:
+                            updated_tasks.append(
+                                task.model_copy(update={"attributes": merged_attrs})
+                            )
+                            changed_wf = True
+                            continue
+                    updated_tasks.append(task)
+                if changed_wf:
+                    wf = wf.model_copy(update={"tasks": updated_tasks})
+            all_workflows.append(wf)
     raw_mappings = [m for bundle in bundles for m in bundle.mappings]
 
     shortcut_resolved: list[MappingIR] = []
@@ -592,6 +616,39 @@ def normalize_bundles(
                     update={"nodes": new_nodes, "reused_mapplets": reused_names}
                 )
         mapplet_resolved.append(current)
+
+    reusable_sessions_by_folder: dict[str, dict[str, set[str]]] = {}
+    for fname, cat in global_folders.items():
+        smap = reusable_sessions_by_folder.setdefault(fname, {})
+        for sess in cat.sessions:
+            if sess.workflow_name is None and sess.mapping_name:
+                smap.setdefault(sess.session_name, set()).add(sess.mapping_name)
+
+    resolved_workflows: list[WorkflowIR] = []
+    for wf in all_workflows:
+        folder_reusable = reusable_sessions_by_folder.get(wf.folder_name, {})
+        if not folder_reusable:
+            resolved_workflows.append(wf)
+            continue
+        changed = False
+        new_tasks = []
+        for task in wf.tasks:
+            if (
+                task.task_type.strip().lower() == "session"
+                and not (task.mapping_name or "").strip()
+            ):
+                candidates = folder_reusable.get(task.session_name or "") or folder_reusable.get(
+                    task.instance_name
+                )
+                if candidates and len(candidates) == 1:
+                    new_tasks.append(
+                        task.model_copy(update={"mapping_name": next(iter(candidates))})
+                    )
+                    changed = True
+                    continue
+            new_tasks.append(task)
+        resolved_workflows.append(wf.model_copy(update={"tasks": new_tasks}) if changed else wf)
+    all_workflows = resolved_workflows
 
     wf_registry = NameRegistry(namespace="workflow", case_sensitive=True)
     for idx, wf in enumerate(all_workflows):

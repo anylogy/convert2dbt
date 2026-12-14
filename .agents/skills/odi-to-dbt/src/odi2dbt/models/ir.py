@@ -145,3 +145,19 @@ class CorpusManifest(BaseModel):
     mappings: list[str] = Field(default_factory=list)
     reusable_mappings: list[str] = Field(default_factory=list)
     packages: list[str] = Field(default_factory=list)
+
+
+def mapping_folder_key(mapping: MappingIR) -> str:
+    """Return the canonical lowercase folder key for a ``MappingIR``."""
+    return (mapping.folder_name or mapping.project_name or "DEFAULT").strip().lower()
+
+
+def package_mapping_key(package: PackageIR) -> tuple[str, str]:
+    """Return the folder-qualified ``(folder_lower, mapping_lower)`` key for a ``PackageIR``."""
+    folder = (package.mapping_folder_name or package.folder_name or "DEFAULT").strip().lower()
+    return (folder, package.mapping_name.strip().lower())
+
+
+def mapping_package_key(mapping: MappingIR) -> tuple[str, str]:
+    """Return the folder-qualified ``(folder_lower, mapping_lower)`` lookup key for a ``MappingIR``."""
+    return (mapping_folder_key(mapping), mapping.mapping_name.strip().lower())

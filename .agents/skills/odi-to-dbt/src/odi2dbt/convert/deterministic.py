@@ -20,6 +20,12 @@ import sqlglot
 from sqlglot import exp
 
 from odi2dbt.analyze.graph import ComponentGraph, build_component_graph
+from odi2dbt.analyze.lookup_seeds import (
+    FileLookupSeedSpec,
+    is_fixed_width_file_component,
+    mapping_lookup_seeds,
+    render_seed_csv_header,
+)
 from odi2dbt.analyze.reusable import (
     ReusableMappingIndex,
     collect_reusable_sources,
@@ -348,6 +354,9 @@ class DeterministicOdiEngine:
             )
         self._comps = {c.name: c for c in mapping_ir.components}
         self._comps_upper = {c.name.upper(): c for c in mapping_ir.components}
+        self._seed_by_comp: dict[str, FileLookupSeedSpec] = mapping_lookup_seeds(mapping_ir)
+        self._seeds_by_folder: dict[str, list[dict[str, Any]]] = {}
+        self._emitted_seed_csvs: dict[Path, str] = {}
         self._aliases: dict[tuple[str, str], str] = {}
         self._used_aliases: set[str] = set()
         self._used_ctes: set[str] = set()
@@ -532,7 +541,10 @@ class DeterministicOdiEngine:
         targets = [self._comps.get(pm.target_component or "") for pm in marts]
         target_inputs = [self._target_input(t) if t else None for t in targets]
         int_models = [m for m in proposal.models if m.layer == "intermediate" and not m.reusable_mapping]
-        stg_name_by_comp = {comp_name: pm.model_name for comp_name, pm in stg_by_comp.items()}
+        stg_name_by_comp = {
+            **{comp_name: pm.model_name for comp_name, pm in stg_by_comp.items()},
+            **{comp_name: spec.seed_name for comp_name, spec in self._seed_by_comp.items()},
+        }
         rm_refs_by_comp, shared_rm_comps, has_reusable_cdc = self._reusable_plan_hints(mapping_ir)
         shared_int = (
             resolve_shared_intermediate_plan(
@@ -990,6 +1002,7 @@ class DeterministicOdiEngine:
         shared = {
             "sources": sources_by_schema,
             "models": {folder_slug: marts_meta},
+            "seeds": self._seeds_by_folder,
             "fk_registry": self._fk_registry,
             "extra_vars": dict(sorted(self._rm_extra_vars.items())),
         }
@@ -1434,6 +1447,127 @@ class DeterministicOdiEngine:
                 continue
             prev_len = len(low.ctes)
             if comp.role == "SOURCE":
+                seed_spec = (
+                    None
+                    if getattr(self, "_is_reusable_ctx", False)
+                    else self._seed_by_comp.get(comp_name)
+                )
+                if seed_spec is not None:
+                    cte = self._cte_name(comp_name, "src")
+                    cols: dict[tuple[str, str], str] = {}
+                    items: list[str] = []
+                    seed_cols: list[dict[str, str]] = []
+                    fallback_type = (
+                        "varchar2(4000)"
+                        if self._tgt.strip().lower() == "oracle"
+                        else ("string" if self._tgt.strip().lower() in ("spark", "hive") else "varchar")
+                    )
+                    for a in comp.attributes:
+                        alias = self._alias(comp_name, a.name)
+                        cols[(comp_name.upper(), a.name.upper())] = alias
+                        items.append(f"{quote_ident(a.name, self._tgt)} as {alias}")
+                        raw_type = sql_datatype(
+                            a,
+                            self._tgt,
+                            source_dialect=self._src,
+                            allow_lossy_fallback=True,
+                        )
+                        if not raw_type:
+                            col_type = fallback_type
+                        elif self._tgt.strip().lower() == "oracle" and raw_type.lower() == "varchar2":
+                            col_type = "varchar2(4000)"
+                        else:
+                            col_type = raw_type
+                        seed_cols.append({"name": a.name, "data_type": col_type})
+                    csv_content = render_seed_csv_header(
+                        [a.name for a in comp.attributes], delimiter=seed_spec.delimiter
+                    )
+                    prev_csv = self._emitted_seed_csvs.get(seed_spec.seed_rel_path)
+                    if prev_csv is not None and prev_csv != csv_content:
+                        self._diag(
+                            "ODI-SED-002",
+                            comp_name,
+                            f"Seed CSV '{seed_spec.seed_rel_path.as_posix()}' has conflicting "
+                            f"columns across components in mapping '{self._m.mapping_name}'.",
+                        )
+                        body = (
+                            "select "
+                            + todo_placeholder(
+                                "ODI-SED-002",
+                                f"{comp_name}: conflicting seed CSV schema for {seed_spec.seed_name}",
+                            )
+                            + " as unresolved"
+                        )
+                    else:
+                        if prev_csv is None:
+                            self._emitted_seed_csvs[seed_spec.seed_rel_path] = csv_content
+                            self._extra_files.append(
+                                GeneratedFile(
+                                    relative_path=seed_spec.seed_rel_path,
+                                    content=csv_content,
+                                    file_kind="seed_csv",
+                                )
+                            )
+                            folder_seeds = self._seeds_by_folder.setdefault(
+                                seed_spec.folder_slug, []
+                            )
+                            if not any(s["name"] == seed_spec.seed_name for s in folder_seeds):
+                                folder_seeds.append(
+                                    {
+                                        "name": seed_spec.seed_name,
+                                        "description": (
+                                            f"Scaffold seed for delimited FILE lookup datastore "
+                                            f"'{comp.name}' ({seed_spec.source_filename}). "
+                                            "Populate CSV rows before running dbt seed."
+                                        ),
+                                        "delimiter": seed_spec.delimiter,
+                                        "columns": seed_cols,
+                                    }
+                                )
+                        self._diag(
+                            "ODI-SED-001",
+                            comp_name,
+                            f"Delimited FILE lookup datastore '{comp.name}' "
+                            f"({seed_spec.source_filename}) scaffolded as dbt seed "
+                            f"'{seed_spec.seed_rel_path.as_posix()}'; populate CSV rows before "
+                            "running dbt seed.",
+                        )
+                        body = "select\n    " + ",\n    ".join(items or ["1 as no_columns"]) + (
+                            f"\nfrom {_ref_jinja(seed_spec.seed_name)}"
+                        )
+                    low.ctes.append((cte, body))
+                    low.cte_owners[cte] = comp_name
+                    low.flows[comp_name] = _Flow(cte, cols)
+                    continue
+                if is_fixed_width_file_component(comp):
+                    self._diag(
+                        "ODI-SED-002",
+                        comp_name,
+                        f"Fixed-width or VSAM FILE datastore '{comp.name}' cannot be converted "
+                        "to a dbt seed or SQL model; route to OFFLOAD_ETL.",
+                    )
+                    cte = self._cte_name(comp_name, "src")
+                    cols_fw: dict[tuple[str, str], str] = {}
+                    items_fw: list[str] = []
+                    for a in comp.attributes:
+                        alias = self._alias(comp_name, a.name)
+                        cols_fw[(comp_name.upper(), a.name.upper())] = alias
+                        items_fw.append(
+                            f"{todo_placeholder('ODI-SED-002', f'{comp_name}: fixed-width FILE offload required')} as {alias}"
+                        )
+                    body_fw = (
+                        "select\n    "
+                        + ",\n    ".join(
+                            items_fw
+                            or [
+                                f"{todo_placeholder('ODI-SED-002', f'{comp_name}: fixed-width FILE offload required')} as unresolved"
+                            ]
+                        )
+                    )
+                    low.ctes.append((cte, body_fw))
+                    low.cte_owners[cte] = comp_name
+                    low.flows[comp_name] = _Flow(cte, cols_fw)
+                    continue
                 if comp.owner_component is None and comp_name not in stg_by_comp:
                     self._block(comp_name, "source datastore has no staging model in the proposal")
                     continue
@@ -1919,26 +2053,32 @@ class DeterministicOdiEngine:
         members = [c for c in self._m.components if c.owner_component == comp.name]
         if not members:
             flow = self._single_input(low, comp)
-            if flow is not None:
-                self._passthrough(low, comp, flow, "ds", f"select * from {flow.relation}")
-            return
-        member_names = {c.name for c in members}
-        sinks = [
-            c.name
-            for c in members
-            if not any(cn.from_comp == c.name and cn.to_comp in member_names for cn in self._m.connections)
-        ]
-        if len(sinks) != 1:
-            self._lower_blocked(
-                low, comp, f"dataset members end in {len(sinks)} outputs ({sorted(sinks)}); ODI would cross join them"
-            )
-            return
-        flow = low.flows.get(sinks[0])
-        if flow is None:
-            self._lower_blocked(low, comp, f"dataset output {sinks[0]} could not be converted")
-            return
+            if flow is None:
+                return
+        else:
+            member_names = {c.name for c in members}
+            sinks = [
+                c.name
+                for c in members
+                if not any(
+                    cn.from_comp == c.name and cn.to_comp in member_names
+                    for cn in self._m.connections
+                )
+            ]
+            if len(sinks) != 1:
+                self._lower_blocked(
+                    low,
+                    comp,
+                    f"dataset members end in {len(sinks)} outputs ({sorted(sinks)}); ODI would cross join them",
+                )
+                return
+            flow = low.flows.get(sinks[0])
+            if flow is None:
+                self._lower_blocked(low, comp, f"dataset output {sinks[0]} could not be converted")
+                return
         body = f"select * from {flow.relation}"
-        if (comp.properties.get("FILTER_CONDITION") or "").strip():
+        raw_cond, parsed_cond, _refs = property_expression_parts(comp, "FILTER_CONDITION")
+        if (raw_cond or parsed_cond or "").strip():
             body += f"\nwhere {self._translate_prop(comp, 'FILTER_CONDITION', flow.scope()).sql}"
         self._passthrough(low, comp, flow, "ds", body)
 
@@ -3022,6 +3162,9 @@ class DeterministicOdiEngine:
             target_dialect=self._tgt,
             source_artifact=self._m.artifact_id,
             provenance_header=self._prov_header,
+            mapping=self._m,
+            is_incremental=(pm.materialization in ("incremental", UNRESOLVED_MATERIALIZATION)),
+            overrides=self._cfg.overrides,
         )
         self._diags.extend(model_tests.diagnostics)
         self._extra_files.extend(model_tests.singular_tests)

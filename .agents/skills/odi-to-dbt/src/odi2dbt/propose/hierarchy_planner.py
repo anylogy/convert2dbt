@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from odi2dbt.analyze.graph import ComponentGraph, build_component_graph
+from odi2dbt.analyze.lookup_seeds import mapping_lookup_seeds
 from odi2dbt.analyze.reusable import (
     ReusableMappingIndex,
     collect_reusable_sources,
@@ -20,7 +21,22 @@ from odi2dbt.analyze.reusable import (
 )
 from odi2dbt.core.naming import NameRegistry, stable_stem
 from odi2dbt.models.config import CdcWatermarkOverride, OverridesConfig
-from odi2dbt.models.ir import AttributeIR, ComponentIR, KnowledgeModuleIR, MappingIR, PackageIR
+from odi2dbt.models.ir import (
+    AttributeIR,
+    ComponentIR,
+    KnowledgeModuleIR,
+    MappingIR,
+    PackageIR,
+)
+from odi2dbt.models.ir import (
+    mapping_folder_key as mapping_folder_key,
+)
+from odi2dbt.models.ir import (
+    mapping_package_key as mapping_package_key,
+)
+from odi2dbt.models.ir import (
+    package_mapping_key as package_mapping_key,
+)
 from odi2dbt.models.proposal import (
     UNRESOLVED_MATERIALIZATION,
     HierarchyProposal,
@@ -131,22 +147,6 @@ def proposal_filename(folder_name: str | None, unit_name: str) -> str:
     """
     folder_raw = folder_name or "DEFAULT"
     return f"{stable_stem(folder_raw, unit_name)}.yml"
-
-
-def mapping_folder_key(mapping: MappingIR) -> str:
-    """Return the canonical lowercase folder key for a ``MappingIR``."""
-    return (mapping.folder_name or mapping.project_name or "DEFAULT").strip().lower()
-
-
-def package_mapping_key(package: PackageIR) -> tuple[str, str]:
-    """Return the folder-qualified ``(folder_lower, mapping_lower)`` key for a ``PackageIR``."""
-    folder = (package.mapping_folder_name or package.folder_name or "DEFAULT").strip().lower()
-    return (folder, package.mapping_name.strip().lower())
-
-
-def mapping_package_key(mapping: MappingIR) -> tuple[str, str]:
-    """Return the folder-qualified ``(folder_lower, mapping_lower)`` lookup key for a ``MappingIR``."""
-    return (mapping_folder_key(mapping), mapping.mapping_name.strip().lower())
 
 
 def build_pkg_by_map(packages: Sequence[PackageIR]) -> dict[tuple[str, str], PackageIR]:
@@ -1273,6 +1273,7 @@ def build_hierarchy_proposal(
     rm_stg_by_key: dict[tuple[str, str], str] = {}
     stg_models: dict[str, ProposedModel] = {}
     task_names: set[str] = set()
+    seed_specs = mapping_lookup_seeds(mapping)
 
     def _add_offload(task: OffloadTask) -> None:
         if task.task_name in task_names:
@@ -1286,6 +1287,8 @@ def build_hierarchy_proposal(
         *,
         from_reusable: bool = False,
     ) -> str:
+        if not from_reusable and src.name in seed_specs:
+            return seed_specs[src.name].seed_name
         raw_model = src.model_name or owner_map.project_name or mapping.project_name or "odi_raw"
         src_schema = slugify(_lookup_schema_override(raw_model, ov.schema_overrides))
         tbl_slug = slugify(src.table_name or src.name)

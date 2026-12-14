@@ -165,6 +165,24 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorSeverity.WARNING,
         "Orphaned generator-owned file remains in the dbt project directory and is no longer produced by any active mapping or proposal.",
     ),
+    "ODI-SED-001": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.INFO,
+        "Delimited FILE lookup datastore scaffolded as a dbt seed under "
+        "seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed.",
+    ),
+    "ODI-SED-002": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.ERROR,
+        "FILE datastore cannot be scaffolded as a dbt seed (fixed-width, VSAM, non-lookup usage, "
+        "target FILE, non-SQL KM, unsupported delimiter/format, or missing attributes); route to "
+        "OFFLOAD_ETL or review.",
+    ),
+    "ODI-SED-003": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.INFO,
+        "Existing user-supplied seed CSV preserved without overwriting.",
+    ),
     "ODI-INT-001": (
         ErrorKind.INTERNAL,
         ErrorSeverity.ERROR,
@@ -406,6 +424,21 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorKind.ANALYSIS,
         ErrorSeverity.ERROR,
         "Mapping IR carries ingest ERROR diagnostics; the deterministic route is blocked.",
+    ),
+    "ODI-ASM-010": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.WARNING,
+        "Exported REUSABLE_MAPPING is not referenced by any mapping in the ingested corpus.",
+    ),
+    "ODI-ASM-011": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.WARNING,
+        "Unpackaged STANDALONE_MAPPING orphan is not invoked by any ODI package in the ingested corpus.",
+    ),
+    "ODI-ASM-012": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.ERROR,
+        "Ingested ODI package references a mapping absent from the ingested IR corpus.",
     ),
     "ODI-DAG-001": (
         ErrorKind.GENERATION,

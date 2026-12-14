@@ -69,6 +69,7 @@ These rules exist because a migration that is silently wrong is worse than one t
   Do not replace it with a guess: `validate` rejects placeholders anyway (`INF-VAL-004`), and a guess would hide a real decision.
 - **Never overwrite a person's edits.**
   `convert` and `reconcile` skip files whose provenance hash shows a manual change.
+  Run `inf2dbt verify-drift --dbt-dir <dbt project dir>` (with `--airflow-dags-dir` and `--ir-dir` when applicable) to audit hand-edited or stale generated files before re-running `convert`, reviewing PRs, or cutting over a wave.
   Pass `--force` only when the user approves overwriting the listed files.
 - **Keep output small.**
   Pass `--format toon` (and `--fields` on large corpora); use `--format md` only for the proposal you show the user.
@@ -159,6 +160,8 @@ Then trigger `inf2dbt__shared_staging` once per deployment ([references/airgap-d
 ### 5. Validate, reconcile and sign off
 
 ```bash
+inf2dbt verify-drift --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>] \
+  [--ir-dir .inf2dbt/ir] --format <toon|json|md>
 inf2dbt validate --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>] --ir-dir .inf2dbt/ir \
   --target-dialect <postgres|duckdb|oracle|teradata|spark|trino|tsql> --offline-stubs [--dbt-compile] [--dbt-executable <path>] \
   [--timeout 900] [--recce] --packages-mode local --state-db .inf2dbt/state.db --format toon
@@ -171,6 +174,8 @@ inf2dbt status [--run-id <id>] [--wave <wave>] [--severity <INFO|WARNING|ERROR>]
   --state-db .inf2dbt/state.db --format toon
 ```
 
+`verify-drift` is a read-only audit that classifies every `.sql`, `.yml`, and `.py` file under `--dbt-dir` (and optional `--airflow-dags-dir`) as `clean`, `edited`, `stale`, `stale+edited`, or `no-header` without writing files or touching `.inf2dbt/state.db`.
+Pass `--ir-dir` to compare each file's `Source SHA256` header against the current ingested IR; `verify-drift` exits 0 only when all tracked generated files are `clean` and exits 1 when any file is `edited` or `stale`.
 `validate` runs static checks, an offline DuckDB `EXPLAIN` of every model, Airflow DAG syntax checks (pass `--airflow-dags-dir` when DAGs live outside `--dbt-dir`), and the frozen schema contract; `--dbt-compile` adds a real `dbt compile`.
 With `--dbt-compile`, its `dag_manifests` gate runs the `dag-manifests` checks on the compiled manifest and reports each Cosmos group that would not import (`INF-VAL-008`).
 dbt runs only against an explicit profile: `--offline-stubs` (a temporary DuckDB stub profile) or `--profiles-dir <dir>` (a `profiles.yml` for a non-production target, see [references/airgap-deployment.md](references/airgap-deployment.md)); `validate` never reads `~/.dbt` or `DBT_PROFILES_DIR`, and without either flag `dbt compile` is `NOT_RUN`.
