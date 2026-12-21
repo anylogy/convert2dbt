@@ -90,6 +90,7 @@ from inf2dbt.core.io_safety import (
     workspace_lock,
 )
 from inf2dbt.core.naming import NameRegistry
+from inf2dbt.core.parallel import map_ordered, resolve_jobs
 from inf2dbt.core.redaction import operator_gate_problem
 from inf2dbt.core.strict_yaml import (
     SUPPORTED_DIALECTS,
@@ -1586,6 +1587,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     from inf2dbt.convert.llm_engine import resolve_ca_bundle
 
     t0 = time.monotonic()
+    jobs = resolve_jobs(args.jobs)
     if args.mode == "hybrid" and args.max_fix_attempts > 0 and args.force:
         raise ValueError(
             "--force cannot be combined with the hybrid auto-fix loop; "
@@ -1897,7 +1899,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 **extra,
             )
 
-        def _run_one(
+        def _compute_one(
             item: tuple[int, HierarchyProposal, MappingIR, bool],
         ) -> tuple[ConversionResult, dict[str, Any]]:
             _prop_idx, prop_item, m_ir, is_hybrid = item
@@ -2009,23 +2011,35 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     "exception_type": type(exc).__name__,
                 }
 
-            _log_mapping_outcome(res, meta)
             return res, meta
+
+        det_indices = [i for i, (_pi, _p, _m, is_h) in enumerate(work_items) if not is_h]
+        det_results = map_ordered(
+            _compute_one,
+            [work_items[i] for i in det_indices],
+            jobs=jobs,
+        )
+        det_by_idx = dict(zip(det_indices, det_results, strict=True))
 
         results_by_idx: dict[int, tuple[ConversionResult, dict[str, Any]]] = {}
         if use_parallel:
             with ThreadPoolExecutor(max_workers=llm_cfg.concurrency) as pool:
                 futures = {
-                    idx: pool.submit(_run_one, work_items[idx]) for idx in hybrid_indices
+                    idx: pool.submit(_compute_one, work_items[idx]) for idx in hybrid_indices
                 }
-                for idx, item in enumerate(work_items):
-                    if idx not in futures:
-                        results_by_idx[idx] = _run_one(item)
+                for idx in det_indices:
+                    res, meta = det_by_idx[idx]
+                    _log_mapping_outcome(res, meta)
+                    results_by_idx[idx] = (res, meta)
                 for idx, fut in futures.items():
-                    results_by_idx[idx] = fut.result()
+                    res, meta = fut.result()
+                    _log_mapping_outcome(res, meta)
+                    results_by_idx[idx] = (res, meta)
         else:
             for idx, item in enumerate(work_items):
-                results_by_idx[idx] = _run_one(item)
+                res, meta = det_by_idx[idx] if idx in det_by_idx else _compute_one(item)
+                _log_mapping_outcome(res, meta)
+                results_by_idx[idx] = (res, meta)
 
         for prop_idx, failed_res in failed_entries:
             conversion_results.append(failed_res)
@@ -2531,6 +2545,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     from inf2dbt.validate.static_validator import validate_project_directory
 
     t0 = time.monotonic()
+    jobs = resolve_jobs(args.jobs)
     _check_packages_mode(args)
     dbt_dir = Path(args.dbt_dir).expanduser().resolve()
     if not dbt_dir.is_dir():
@@ -2581,6 +2596,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             target_dialect=args.target_dialect,
             schema_freeze=args.schema_freeze,
             packages_mode=args.packages_mode,
+            jobs=jobs,
         )
         all_diagnostics = list(report.diagnostics)
 
@@ -3719,6 +3735,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Max parallel hybrid gateway calls (default: 1, sequential).",
     )
     p_convert.add_argument(
+        "--jobs",
+        type=int,
+        default=resolve_jobs(None),
+        help="Number of processes (default: %(default)s; 1 = no parallelism).",
+    )
+    p_convert.add_argument(
         "--redact-literals",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -3815,6 +3837,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow --packages-mode hub in an approved sandbox (development only); needs "
         "the operator setting LLM_ALLOW_EXTERNAL_EGRESS=1.",
+    )
+    p_validate.add_argument(
+        "--jobs",
+        type=int,
+        default=resolve_jobs(None),
+        help="Number of processes (default: %(default)s; 1 = no parallelism).",
     )
     p_validate.add_argument("--state-db", default=".inf2dbt/state.db", help="SQLite ledger path.")
     p_validate.add_argument(

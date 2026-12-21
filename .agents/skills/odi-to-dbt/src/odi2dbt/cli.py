@@ -84,6 +84,7 @@ from odi2dbt.core.io_safety import (
     workspace_lock,
 )
 from odi2dbt.core.naming import NameCollisionError, NameRegistry, ascii_fold
+from odi2dbt.core.parallel import map_ordered, resolve_jobs
 from odi2dbt.core.redaction import operator_gate_problem
 from odi2dbt.core.strict_yaml import (
     DIALECT_ALIASES,
@@ -1662,6 +1663,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     from odi2dbt.convert.expr_translator import odi_var_name, use_run_id_var
 
     t0 = time.monotonic()
+    jobs = resolve_jobs(args.jobs)
     schema_freeze = _coerce_bool_flag(args.schema_freeze, flag="--schema-freeze")
     target_dialect = normalize_dialect(args.target_dialect)
     proposal_arg = Path(args.proposal).expanduser().resolve()
@@ -2012,7 +2014,23 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     latency_ms=latency_ms,
                 )
 
-            for prop_file, prop, m in skipped_approved:
+            def _precompute_det(
+                item: tuple[Path, HierarchyProposal, MappingIR],
+            ) -> tuple[ConversionResult | None, int]:
+                _pf, p_item, m_item = item
+                det_t0 = time.monotonic()
+                try:
+                    return deterministic.convert(m_item, p_item, cfg), _elapsed_ms(det_t0)
+                except Exception:
+                    return None, _elapsed_ms(det_t0)
+
+            precomputed = map_ordered(_precompute_det, [*skipped_approved, *approved], jobs=jobs)
+            precomputed_skipped = precomputed[: len(skipped_approved)]
+            precomputed_approved = precomputed[len(skipped_approved) :]
+
+            for (prop_file, prop, m), (pre_res, pre_ms) in zip(
+                skipped_approved, precomputed_skipped, strict=True
+            ):
                 ledger.record_proposal_approval(
                     prop.proposal_id,
                     status=prop.status,
@@ -2026,7 +2044,12 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 )
                 skip_t0 = time.monotonic()
                 try:
-                    skip_res = deterministic.convert(m, prop, cfg)
+                    if pre_res is None:
+                        skip_res = deterministic.convert(m, prop, cfg)
+                        skip_ms = _elapsed_ms(skip_t0)
+                    else:
+                        skip_res = pre_res
+                        skip_ms = pre_ms
                 except Exception as exc:
                     _record_mapping_failure(
                         m,
@@ -2036,7 +2059,6 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                         latency_ms=_elapsed_ms(skip_t0),
                     )
                     continue
-                skip_ms = _elapsed_ms(skip_t0)
                 all_diags.extend(skip_res.diagnostics)
                 statuses.append(skip_res.status)
                 ledger.record_conversion(
@@ -2077,7 +2099,9 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             ] = []
             shared_rm_content: dict[str, tuple[str, str]] = {}
             shared_staging_content: dict[str, tuple[str, str]] = {}
-            for prop_file, prop, m in approved:
+            for (prop_file, prop, m), (pre_res, pre_ms) in zip(
+                approved, precomputed_approved, strict=True
+            ):
                 ledger.record_proposal_approval(
                     prop.proposal_id,
                     status=prop.status,
@@ -2093,9 +2117,13 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 cur_engine_name = deterministic.name
                 cur_model: str | None = None
                 try:
-                    det_t0 = time.monotonic()
-                    det_result = deterministic.convert(m, prop, cfg)
-                    det_ms = _elapsed_ms(det_t0)
+                    if pre_res is None:
+                        det_t0 = time.monotonic()
+                        det_result = deterministic.convert(m, prop, cfg)
+                        det_ms = _elapsed_ms(det_t0)
+                    else:
+                        det_result = pre_res
+                        det_ms = pre_ms
                     use_hybrid = False
                     if args.mode == "hybrid":
                         from odi2dbt.convert.llm_engine import has_sql_fixable_blocker
@@ -2792,6 +2820,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
 
 def _cmd_validate(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
+    jobs = resolve_jobs(args.jobs)
     schema_freeze = _coerce_bool_flag(args.schema_freeze, flag="--schema-freeze")
     target_dialect = normalize_dialect(args.target_dialect)
     _check_packages_mode(args)
@@ -2871,6 +2900,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 model_name_overrides=dict(overrides.model_name_overrides),
                 packages_mode=args.packages_mode,
                 airflow_dags_dir=airflow_dags_dir,
+                jobs=jobs,
             )
             dbt_rep = _lazy("validate_dbt_compile")(
                 dbt_dir,
@@ -3899,6 +3929,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enforce 1:1 target column parity (true/false)",
     )
     p_conv.add_argument("--force", action="store_true", help="Overwrite human-edited files")
+    p_conv.add_argument(
+        "--jobs",
+        type=int,
+        default=resolve_jobs(None),
+        help="Number of processes (default: %(default)s; 1 = no parallelism)",
+    )
     p_conv.add_argument("--state-db", default=".odi2dbt/state.db", help="SQLite state ledger path")
     p_conv.add_argument("--run-log", help="Optional JSONL structured run log file path")
     p_conv.add_argument(
@@ -3976,6 +4012,12 @@ def build_parser() -> argparse.ArgumentParser:
             "Allow --packages-mode hub in an approved sandbox (development only); needs the "
             "operator setting LLM_ALLOW_EXTERNAL_EGRESS=1"
         ),
+    )
+    p_val.add_argument(
+        "--jobs",
+        type=int,
+        default=resolve_jobs(None),
+        help="Number of processes (default: %(default)s; 1 = no parallelism)",
     )
     p_val.add_argument("--state-db", default=".odi2dbt/state.db", help="SQLite state ledger path")
     p_val.add_argument("--run-log", help="Optional JSONL structured run log file path")

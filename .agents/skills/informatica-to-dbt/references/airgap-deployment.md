@@ -119,6 +119,7 @@ What `inf2dbt` enforces:
 - **Scrubbed diagnostics:** diagnostics, generated `TODO` comments, run logs and the state ledger carry a scrubbed excerpt of Pre/Post SQL and expressions: passwords become `<redacted>` or `<credentials-removed>`, and PII becomes `<redacted:kind>`.
   The IR files under `.inf2dbt/ir/` are a normalised copy of the export and keep its values; protect them like the export.
 - **Gateway model and timeout:** configure `LLM_MODEL` (or `--llm-model`) and `LLM_TIMEOUT_SECONDS` (or `--llm-timeout`, default `120` s); pass `--concurrency N` (default `1`, sequential) only when running multi-mapping hybrid batches.
+- **Worker processes:** `convert` and `validate` accept `--jobs N` (default `min(8, available CPUs)`; `1` disables parallelism) for per-mapping deterministic conversion and per-file static validation without changing `--concurrency`.
 - **Human-edit protection in hybrid mode:** `inf2dbt convert` refuses `--force` with `--mode hybrid` when `--max-fix-attempts` is greater than `0` (default `2`).
   Fix human-edited files first, or pass `--max-fix-attempts 0` to overwrite them without the auto-fix loop.
 - **No telemetry:** the template sets `DO_NOT_TRACK`, `DBT_SEND_ANONYMOUS_USAGE_STATS=false` and the dbt version-check switches; `validate` sets them for every dbt and Recce subprocess too.

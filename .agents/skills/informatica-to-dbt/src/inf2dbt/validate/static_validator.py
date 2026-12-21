@@ -860,6 +860,7 @@ def validate_emitted_files(
     mappings: list[MappingIR] | None = None,
     schema_freeze: bool = True,
     datatype_overrides: dict[str, str] | None = None,
+    jobs: int = 1,
 ) -> ValidationReport:
     """Run Gates 1-3 static validation over in-memory EmittedFile objects.
 
@@ -895,8 +896,16 @@ def validate_emitted_files(
             )
         )
 
-    for ef in files:
-        report.files_checked += 1
+    from inf2dbt.core.parallel import map_ordered
+
+    def _validate_one_file(
+        ef: EmittedFile,
+    ) -> tuple[int, int, int, int, list[ConversionDiagnostic]]:
+        sql_n = 0
+        yaml_n = 0
+        dag_n = 0
+        contract_n = 0
+        diags: list[ConversionDiagnostic] = []
         rel = ef.relative_path
         suffix = rel.suffix.lower()
         prov_mapping = _extract_provenance_mapping(ef.content)
@@ -904,36 +913,36 @@ def validate_emitted_files(
         vendored = _is_excluded(rel)
 
         if suffix == ".sql":
-            report.sql_files_checked += 1
-            report.diagnostics.extend(_check_unresolved_placeholders(ef.content, rel, artifact))
+            sql_n = 1
+            diags.extend(_check_unresolved_placeholders(ef.content, rel, artifact))
             forbidden = (
                 [] if vendored else _check_forbidden_sql(ef.content, rel, artifact, local_macros)
             )
-            report.diagnostics.extend(forbidden)
+            diags.extend(forbidden)
             jinja_diags = _check_jinja_syntax(ef.content, rel, artifact)
-            report.diagnostics.extend(jinja_diags)
+            diags.extend(jinja_diags)
             if forbidden or jinja_diags or vendored or _is_non_model_sql(ef):
-                continue
+                return sql_n, yaml_n, dag_n, contract_n, diags
 
             parsed, sql_diags = _check_rendered_sql(renderer, ef.content, rel, dialect, artifact)
-            report.diagnostics.extend(sql_diags)
+            diags.extend(sql_diags)
             stem = rel.stem.lower()
             has_enforced_yaml = stem in yaml_contracts and schema_freeze
-            report.diagnostics.extend(
+            diags.extend(
                 _check_incremental_config(
                     ef.content, rel, artifact, has_enforced_contract=has_enforced_yaml
                 )
             )
 
             if not (schema_freeze and parsed is not None and "marts" in rel.parts):
-                continue
+                return sql_n, yaml_n, dag_n, contract_n, diags
             ir_cols = expected_map.get((prov_mapping, stem)) or expected_map.get((None, stem))
             yaml_cols = yaml_contracts.get(stem)
             if ir_cols:
-                report.schema_contracts_checked += 1
+                contract_n = 1
                 type_source = ir_cols
                 if yaml_cols:
-                    report.diagnostics.extend(
+                    diags.extend(
                         _check_yaml_contract_against_ir(
                             yaml_cols, ir_cols, stem, rel, artifact, dialect
                         )
@@ -943,11 +952,11 @@ def validate_emitted_files(
                             ContractColumn(i.name, y.data_type or i.data_type)
                             for y, i in zip(yaml_cols, ir_cols, strict=True)
                         ]
-                report.diagnostics.extend(
+                diags.extend(
                     _check_schema_freeze_contract(parsed, type_source, rel, artifact, dialect)
                 )
             elif mappings:
-                report.diagnostics.append(
+                diags.append(
                     _diag(
                         "INF-VAL-006",
                         rel,
@@ -959,15 +968,27 @@ def validate_emitted_files(
                 )
 
         elif suffix in (".yml", ".yaml"):
-            report.yaml_files_checked += 1
+            yaml_n = 1
             data, ydiags = _check_yaml_syntax(ef.content, rel, artifact)
-            report.diagnostics.extend(ydiags)
+            diags.extend(ydiags)
             if not ydiags and not vendored:
-                report.diagnostics.extend(_check_forbidden_yaml(data, ef.content, rel, artifact))
+                diags.extend(_check_forbidden_yaml(data, ef.content, rel, artifact))
 
         elif suffix == ".py":
-            report.dag_files_checked += 1
-            report.diagnostics.extend(_check_python_ast(ef.content, rel, artifact))
+            dag_n = 1
+            diags.extend(_check_python_ast(ef.content, rel, artifact))
+
+        return sql_n, yaml_n, dag_n, contract_n, diags
+
+    for sql_n, yaml_n, dag_n, contract_n, diags in map_ordered(
+        _validate_one_file, files, jobs=jobs
+    ):
+        report.files_checked += 1
+        report.sql_files_checked += sql_n
+        report.yaml_files_checked += yaml_n
+        report.dag_files_checked += dag_n
+        report.schema_contracts_checked += contract_n
+        report.diagnostics.extend(diags)
 
     return report
 
@@ -1033,6 +1054,7 @@ def validate_project_directory(
     schema_freeze: bool = True,
     datatype_overrides: dict[str, str] | None = None,
     packages_mode: str = "local",
+    jobs: int = 1,
 ) -> ValidationReport:
     """Run Gates 1-3 static validation over a generated dbt-core v1 project and Airflow DAG dir.
 
@@ -1046,6 +1068,7 @@ def validate_project_directory(
         mappings=mappings,
         schema_freeze=schema_freeze,
         datatype_overrides=datatype_overrides,
+        jobs=jobs,
     )
     report.diagnostics.extend(_check_undeclared_sources(collected))
     package_problems = check_project_packages(

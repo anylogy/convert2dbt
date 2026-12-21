@@ -185,6 +185,7 @@ Every gate fails closed: a gate that did not run (`NOT_RUN`) makes the command e
 
 - `validate` renders every model offline, runs DuckDB `EXPLAIN` against typed source stubs, checks the schema freeze on the resolved final projection (names and order), and runs `dbt parse` (and `dbt compile` with `--dbt-compile`).
   Use `--dbt-executable` to pick the dbt binary and `--timeout` (or `ODI2DBT_SUBPROCESS_TIMEOUT`) for the subprocess limit.
+  Use `--jobs N` (default `min(8, available CPUs)`; `1` disables parallelism) on `convert` and `validate` to parallelize per-mapping deterministic conversion and per-node static validation.
   dbt needs a profile; see [The dbt Profile for `validate`](#the-dbt-profile-for-validate).
 - `reconcile` stores masked samples (HMAC with `ODI2DBT_PII_HASH_KEY`) unless you pass `--show-sample-values`.
   Duplicate join keys fail the data tier (ODI-REC-004); unsafe table names or `where_filter` values are rejected (ODI-REC-005).

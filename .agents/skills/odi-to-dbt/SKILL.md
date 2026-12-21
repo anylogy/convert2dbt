@@ -146,13 +146,14 @@ odi2dbt convert --proposal .odi2dbt/proposals/<folder>__<package_or_mapping>__<h
   --mode deterministic --packages-mode local --schema-freeze true [--overrides overrides.yml] \
   [--airflow-dbt-project-path <path>] [--airflow-dbt-executable <path>] \
   [--airflow-profiles-yml <path>/profiles.yml] [--airflow-dbt-target <target>] \
-  --state-db .odi2dbt/state.db --format toon
+  [--jobs 8] --state-db .odi2dbt/state.db --format toon
 ```
 
 The `--airflow-dbt-project-path`, `--airflow-dbt-executable`, `--airflow-profiles-yml` and `--airflow-dbt-target` flags say where the generated DAGs find the dbt project, the dbt executable, `profiles.yml` and the target on the Airflow workers; ask the user for them and never let anyone edit the DAG files by hand ([references/airgap-deployment.md](references/airgap-deployment.md)).
 
 Pass the proposal directory instead of one file to convert every approved proposal together.
 `convert` verifies `status: APPROVED`, every seal hash (`source_sha256`, `ir_sha256`, `plan_sha256`, and `overrides_sha256`), and the person's signature; any `PROPOSED` or `MODIFIED` proposal, missing seal or signature, post-approval edit to the proposal YAML or to the IR JSON under `.odi2dbt/ir`, changed ODI export, or post-approval change to `overrides.yml` (including convert-time keys such as `lookup_tiebreakers`, `aggregate_overrides`, `var_defaults`, `refreshed_var_overrides`, or `cdc_watermark_overrides`) is refused with `ODI-GEN-010`, exit code 1, and zero files written.
+`--jobs` sets the worker process count for deterministic conversion and static validation (`1` disables parallelism; default is `min(8, available CPUs)`).
 Exit code 0 means every requested mapping is `CONVERTED` with zero `ERROR` diagnostics, zero rejected proposals, and zero skipped human-edited files.
 Exit code 1 means `result: FAILED` (an `ERROR` diagnostic, an unapproved/modified proposal, seal mismatch, or `--target-dialect` mismatch refusal `ODI-GEN-010`, a `PARTIAL`/`FAILED` mapping, or a skipped hand-edited file); uncaught errors exit 1 and argparse usage errors exit 2.
 Shared files (`sources.yml`, `models.yml`, vars, `selectors.yml`) are rebuilt from all approved proposals in the directory, so converting one mapping never drops another's entries.
@@ -180,7 +181,7 @@ odi2dbt verify-drift --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>]
   [--ir-dir .odi2dbt/ir] --format <toon|json|md>
 odi2dbt validate --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>] --ir-dir .odi2dbt/ir \
   [--overrides overrides.yml] --target-dialect <dialect> --offline-stubs [--dbt-compile] [--dbt-executable <path>] \
-  [--timeout 900] [--recce] --packages-mode local --state-db .odi2dbt/state.db --format toon
+  [--timeout 900] [--recce] [--jobs 8] --packages-mode local --state-db .odi2dbt/state.db --format toon
 odi2dbt reconcile --config <reconcile.yml> --dbt-dir <dbt project dir> \
   [--engine <duckdb|oracle|audit-helper|reladiff>] \
   [--tier <schema|count|row|data|all>] [--oracle-dsn <dsn>] \
