@@ -401,7 +401,8 @@ jobs:
           REQUIRE_ORACLE_PARITY: "1"
         run: |
           uv run --no-sync pytest -o addopts= -v -p no:cacheprovider -k oracle \
-            tests/integration/test_sample_data_parity.py
+            tests/integration/test_sample_data_parity.py \
+            tests/integration/test_site_acceptance_oracle.py
 
       - name: Remove the Oracle Free container
         if: always()

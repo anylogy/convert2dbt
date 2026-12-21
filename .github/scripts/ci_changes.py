@@ -19,8 +19,9 @@ The rules fail safe: a path they do not know runs every job.
     - the path is DAG/Cosmos-only (DAG templates, cosmos_emitter, dag_manifests, dag_gate,
       or DAG integration tests), which runs dag and skips oracle;
     - the path is Oracle/reconcile/SQL-dialect-only (reconcile/*, dialects, expr_translator,
-      outer_join, typeflow, recon_audit_helper.sql.j2, oracle_harness, or
-      test_sample_data_parity), which runs oracle and skips dag.
+      outer_join, typeflow, recon_audit_helper.sql.j2, scripts/site_acceptance.py,
+      oracle_harness, test_sample_data_parity, or test_site_acceptance_oracle), which runs
+      oracle and skips dag.
   - docs/... and *.md at the repository root run nothing (no test reads them).
   - Any other path (the workflow, CI scripts, the Makefile, shared fixtures) runs every job.
 """
@@ -61,9 +62,11 @@ _DAG_ONLY = re.compile(
 _ORACLE_ONLY = re.compile(
     r"^(?:"
     r"assets/templates/recon_audit_helper\.sql\.j2$"
+    r"|scripts/site_acceptance\.py$"
     r"|src/(?:inf2dbt|odi2dbt)/reconcile/.+$"
     r"|src/(?:inf2dbt|odi2dbt)/convert/(?:dialects|expr_translator|outer_join|typeflow)\.py$"
-    r"|tests/integration/(?:oracle_harness\.py|test_sample_data_parity\.py)$"
+    r"|tests/integration/(?:oracle_harness\.py|test_sample_data_parity\.py"
+    r"|test_site_acceptance_oracle\.py)$"
     r")"
 )
 _NOTHING = re.compile(r"^(?:docs/.*|[^/]+\.md)$")
@@ -177,6 +180,16 @@ _CASES: list[tuple[list[str], CiTargets]] = [
             ".agents/skills/informatica-to-dbt/tests/integration/test_sample_data_parity.py",
         ],
         CiTargets(["informatica-to-dbt"], [], ["informatica-to-dbt"]),
+    ),
+    (
+        [
+            ".agents/skills/informatica-to-dbt/tests/integration/test_site_acceptance_oracle.py",
+        ],
+        CiTargets(["informatica-to-dbt"], [], ["informatica-to-dbt"]),
+    ),
+    (
+        [".agents/skills/odi-to-dbt/scripts/site_acceptance.py"],
+        CiTargets(["odi-to-dbt"], [], ["odi-to-dbt"]),
     ),
     (
         [

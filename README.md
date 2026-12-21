@@ -131,7 +131,7 @@ Expect `OK: ... is ready for air-gapped execution.`.
 Expect `ALL AIR-GAP PREFLIGHT CHECKS PASSED`.
 
 To enable hybrid corporate LLM mode, copy `assets/airgap.env.example` to `.env.airgap`, set `LLM_API_BASE_URL`, `LLM_ALLOWED_HOSTS`, `LLM_MODEL`, and `LLM_CA_BUNDLE`, source the file, and rerun preflight with `CHECK_LIVE_LLM=1`.
-Read the full deployment guides in [informatica-to-dbt air-gap deployment](.agents/skills/informatica-to-dbt/references/airgap-deployment.md) and [odi-to-dbt air-gap deployment](.agents/skills/odi-to-dbt/references/airgap-deployment.md).
+Read the full deployment guides in [informatica-to-dbt air-gap deployment](.agents/skills/informatica-to-dbt/references/airgap-deployment.md) and [odi-to-dbt air-gap deployment](.agents/skills/odi-to-dbt/references/airgap-deployment.md), and follow the [site acceptance runbook](docs/site-acceptance.md) for on-site verification.
 
 ## Development and versioning
 
