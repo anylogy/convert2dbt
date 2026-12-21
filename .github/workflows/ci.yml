@@ -42,7 +42,8 @@ jobs:
           set -euo pipefail
           changed=""
           if [[ "$EVENT" == "pull_request" ]]; then
-            changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")" || changed="ALL"
+            # --no-renames emits both old and new paths so moving code into docs/ still runs tests.
+            changed="$(git diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")" || changed="ALL"
           else
             changed="ALL"
           fi
@@ -239,7 +240,11 @@ jobs:
           scripts/check_airgap_ready.sh "$airgap_venv/bin"
 
       - name: pytest
-        run: uv run --offline --no-sync pytest -o addopts= -q -p no:cacheprovider -n auto --dist loadfile
+        # Run by the airflow-dagbag job; skip them here even though the runtime stack is installed.
+        run: >-
+          uv run --offline --no-sync pytest -o addopts= -q -p no:cacheprovider -n auto --dist loadfile
+          --ignore=tests/integration/test_airflow_dagbag_import.py
+          --ignore=tests/integration/test_airflow_dagbag_scale.py
 
   airflow-dagbag:
     name: ${{ matrix.skill }} (Airflow DagBag)
