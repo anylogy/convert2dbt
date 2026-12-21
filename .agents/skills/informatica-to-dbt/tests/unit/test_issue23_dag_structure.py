@@ -76,22 +76,24 @@ def full_airflow_stubs(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CapturingRe
             setattr(mod, key, value)
         monkeypatch.setitem(sys.modules, name, mod)
 
-    _mod("airflow", DAG=_CapturingDag)
+    _mod("airflow")
+    _mod("airflow.providers")
+    _mod("airflow.providers.standard")
+    _mod("airflow.sdk", DAG=_CapturingDag)
     _mod("pendulum", datetime=lambda *args, **kwargs: ("pendulum", args, kwargs))
     _mod(
-        "airflow.exceptions",
+        "airflow.sdk.exceptions",
         AirflowFailException=AirflowFailError,
         AirflowSkipException=AirflowSkipError,
     )
-    _mod("airflow.operators")
-    _mod("airflow.operators.bash", BashOperator=_Bash)
-    _mod("airflow.operators.empty", EmptyOperator=_Empty)
-    _mod("airflow.operators.python", PythonOperator=_Python)
-    _mod("airflow.sensors")
-    _mod("airflow.sensors.filesystem", FileSensor=_FileSensor)
-    _mod("airflow.sensors.python", PythonSensor=_Sensor)
-    _mod("airflow.utils")
-    _mod("airflow.utils.trigger_rule", TriggerRule=_Enum())
+    _mod("airflow.providers.standard.operators")
+    _mod("airflow.providers.standard.operators.bash", BashOperator=_Bash)
+    _mod("airflow.providers.standard.operators.empty", EmptyOperator=_Empty)
+    _mod("airflow.providers.standard.operators.python", PythonOperator=_Python)
+    _mod("airflow.providers.standard.sensors")
+    _mod("airflow.providers.standard.sensors.filesystem", FileSensor=_FileSensor)
+    _mod("airflow.providers.standard.sensors.python", PythonSensor=_Sensor)
+    sys.modules["airflow.sdk"].TriggerRule = _Enum()
     _mod(
         "cosmos",
         DbtDag=_Group,
@@ -464,7 +466,7 @@ def test_eventwait_static_filewatch_maps_to_file_sensor_in_link_order(
     )
     dag = emit_cosmos_dag(prop, wf)
     ast.parse(dag.content)
-    assert "from airflow.sensors.filesystem import FileSensor" in dag.content
+    assert "from airflow.providers.standard.sensors.filesystem import FileSensor" in dag.content
     assert "FileSensor(" in dag.content
     assert "EmptyOperator(" not in dag.content
     assert "informatica_fail_closed_guard" not in dag.content

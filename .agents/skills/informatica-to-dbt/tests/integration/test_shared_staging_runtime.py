@@ -44,9 +44,9 @@ class _Variables:
     store: dict[str, str] = {}
 
     @classmethod
-    def get(cls, key: str, default_var: Any = None, deserialize_json: bool = False) -> Any:
+    def get(cls, key: str, default: Any = None, deserialize_json: bool = False) -> Any:
         if key not in cls.store:
-            return default_var
+            return default
         return json.loads(cls.store[key]) if deserialize_json else cls.store[key]
 
     @classmethod
@@ -61,17 +61,20 @@ def airflow_stubs(monkeypatch: pytest.MonkeyPatch) -> type[_Variables]:
         module.__dict__.update(attrs)
         monkeypatch.setitem(sys.modules, name, module)
 
-    _mod("airflow", DAG=_Anything())
-    _mod("airflow.exceptions", AirflowFailException=_FailError, AirflowSkipException=Exception)
-    _mod("airflow.models", Variable=_Variables)
-    for name in ("airflow.operators", "airflow.sensors", "airflow.utils"):
+    _mod("airflow")
+    _mod("airflow.providers")
+    _mod("airflow.providers.standard")
+    _mod("airflow.sdk", DAG=_Anything())
+    _mod("airflow.sdk.exceptions", AirflowFailException=_FailError, AirflowSkipException=Exception)
+    sys.modules["airflow.sdk"].Variable = _Variables
+    for name in ("airflow.providers.standard.operators", "airflow.providers.standard.sensors"):
         _mod(name)
-    _mod("airflow.operators.python", PythonOperator=_Anything())
-    _mod("airflow.operators.bash", BashOperator=_Anything())
-    _mod("airflow.operators.empty", EmptyOperator=_Anything())
-    _mod("airflow.sensors.python", PythonSensor=_Anything())
-    _mod("airflow.sensors.filesystem", FileSensor=_Anything())
-    _mod("airflow.utils.trigger_rule", TriggerRule=_Anything())
+    _mod("airflow.providers.standard.operators.python", PythonOperator=_Anything())
+    _mod("airflow.providers.standard.operators.bash", BashOperator=_Anything())
+    _mod("airflow.providers.standard.operators.empty", EmptyOperator=_Anything())
+    _mod("airflow.providers.standard.sensors.python", PythonSensor=_Anything())
+    _mod("airflow.providers.standard.sensors.filesystem", FileSensor=_Anything())
+    sys.modules["airflow.sdk"].TriggerRule = _Anything()
     _mod("pendulum", datetime=_Anything())
     cosmos = ("DbtDag", "DbtTaskGroup", "ExecutionConfig", "ExecutionMode", "LoadMode",
               "ProfileConfig", "ProjectConfig", "RenderConfig")

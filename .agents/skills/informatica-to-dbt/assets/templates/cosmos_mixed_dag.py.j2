@@ -7,18 +7,17 @@ from pathlib import Path
 import pendulum
 {% endif %}
 
-from airflow import DAG
-from airflow.exceptions import AirflowFailException, AirflowSkipException
-from airflow.operators.bash import BashOperator
-from airflow.operators.empty import EmptyOperator
-from airflow.operators.python import PythonOperator
+from airflow.providers.standard.operators.bash import BashOperator
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.providers.standard.operators.python import PythonOperator
 {% if has_file_sensor %}
-from airflow.sensors.filesystem import FileSensor
+from airflow.providers.standard.sensors.filesystem import FileSensor
 {% endif %}
 {% if has_shared_reads %}
-from airflow.sensors.python import PythonSensor
+from airflow.providers.standard.sensors.python import PythonSensor
 {% endif %}
-from airflow.utils.trigger_rule import TriggerRule
+from airflow.sdk import DAG, TriggerRule
+from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
 from cosmos import (
     DbtTaskGroup,
     ExecutionConfig,
@@ -96,13 +95,23 @@ FAIL_PARENT_EXEMPT = {{ fail_parent_exempt_literal }}
 FAIL_PARENT_IF_DID_NOT_RUN = {{ fail_parent_did_not_run_literal }}
 
 
-def _instance_status(dag_run, instance):
+def _task_states(context):
+    # Airflow 3 tasks cannot query the metadata database: read this run's states via the Task SDK.
+    run_id = context["run_id"]
+    states = context["task_instance"].get_task_states(dag_id=DAG_ID, run_ids=[run_id])
+    task_states = dict(states.get(run_id) or {})
+    if not task_states:
+        raise AirflowFailException(f"Could not read the task states of DAG run {run_id}.")
+    return task_states
+
+
+def _instance_status(task_states, instance):
     ref = INSTANCE_TASK_REFS[instance]
     task_id = ref["task_id"]
     states = [
-        ti.state
-        for ti in dag_run.get_task_instances()
-        if ti.task_id == task_id or (ref["is_group"] and ti.task_id.startswith(task_id + "."))
+        state
+        for tid, state in task_states.items()
+        if tid == task_id or (ref["is_group"] and tid.startswith(task_id + "."))
     ]
     if any(state == "failed" for state in states):
         return "FAILED"
@@ -112,10 +121,10 @@ def _instance_status(dag_run, instance):
 
 
 def _evaluate_link_gate(target, and_mode, links, **context):
-    dag_run = context["dag_run"]
+    task_states = _task_states(context)
     results = []
     for link in links:
-        if link["from"] is not None and _instance_status(dag_run, link["from"]) == "NOTRUN":
+        if link["from"] is not None and _instance_status(task_states, link["from"]) == "NOTRUN":
             results.append(False)  # a task that did not run fires no outgoing link
             continue
         if not link["dnf"]:
@@ -124,7 +133,7 @@ def _evaluate_link_gate(target, and_mode, links, **context):
         results.append(
             any(
                 all(
-                    (_instance_status(dag_run, atom["instance"]) == atom["status"])
+                    (_instance_status(task_states, atom["instance"]) == atom["status"])
                     != atom["negate"]
                     for atom in clause
                 )
@@ -140,16 +149,16 @@ def _fail_closed(message, **_context):
 
 
 def _enforce_fail_parent(**context):
-    dag_run = context["dag_run"]
+    task_states = _task_states(context)
     own_id = context["task_instance"].task_id
     failed = []
-    for ti in dag_run.get_task_instances():
-        if ti.state != "failed" or ti.task_id == own_id:
+    for tid, state in sorted(task_states.items()):
+        if state != "failed" or tid == own_id:
             continue
-        if any(ti.task_id == e or ti.task_id.startswith(e + ".") for e in FAIL_PARENT_EXEMPT):
+        if any(tid == e or tid.startswith(e + ".") for e in FAIL_PARENT_EXEMPT):
             continue
-        failed.append(ti.task_id)
-    not_run = [i for i in FAIL_PARENT_IF_DID_NOT_RUN if _instance_status(dag_run, i) == "NOTRUN"]
+        failed.append(tid)
+    not_run = [i for i in FAIL_PARENT_IF_DID_NOT_RUN if _instance_status(task_states, i) == "NOTRUN"]
     if failed or not_run:
         raise AirflowFailException(
             f"Informatica fail-parent semantics: failed={failed} did_not_run={not_run}"
@@ -191,6 +200,7 @@ with DAG(
         project_config=ProjectConfig(
             dbt_project_path=DBT_PROJECT_PATH,
             manifest_path=_dbt_manifest_slice({{ task.task_id | py_str }}),
+            install_dbt_deps=False,
 {% if dbt_vars %}
             dbt_vars={{ dbt_vars | py_literal }},
 {% endif %}

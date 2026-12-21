@@ -63,7 +63,7 @@ def _load_dagbag(dag_folder: Path) -> Any:
     from airflow.models import DagBag
 
     cosmos.settings.enable_cache = False
-    return DagBag(dag_folder=str(dag_folder), include_examples=False)
+    return DagBag(dag_folder=str(dag_folder))
 
 
 def _require_dbt_exe() -> str:
