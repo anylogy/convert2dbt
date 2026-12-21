@@ -16,3 +16,6 @@ __pycache__/
 
 # Local gate logs (make check)
 .logs/
+
+# One git worktree per task
+/.worktrees/
