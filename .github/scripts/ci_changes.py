@@ -2,7 +2,8 @@
 """Decide which CI jobs a change needs, so CI spends no minutes on unaffected skills.
 
 Usage:
-  git diff --name-only A B | python3 .github/scripts/ci_changes.py   changed paths on stdin
+  git diff --name-only --no-renames A B | python3 .github/scripts/ci_changes.py
+                                                                     changed paths on stdin
   python3 .github/scripts/ci_changes.py --all                        run every job
   python3 .github/scripts/ci_changes.py --self-test                  check the rules below
 
@@ -113,6 +114,10 @@ _CASES: list[tuple[list[str], CiTargets]] = [
     (
         ["docs/odi-to-dbt/architecture/01-end-to-end-architecture.md", "CLAUDE.md"],
         CiTargets([], [], []),
+    ),
+    (
+        [".agents/skills/odi-to-dbt/src/odi2dbt/cli.py", "docs/cli.py"],
+        CiTargets(["odi-to-dbt"], ["odi-to-dbt"], ["odi-to-dbt"]),
     ),
     ([".agents/skills/odi-to-dbt/references/overrides.md"], CiTargets(["odi-to-dbt"], [], [])),
     ([".agents/skills/odi-to-dbt/SKILL.md"], CiTargets(["odi-to-dbt"], [], [])),
