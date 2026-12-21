@@ -1,5 +1,5 @@
 name: Release
-run-name: ${{ (github.event_name == 'schedule' || inputs.dry_run == true) && 'Release rehearsal' || 'Release' }}
+run-name: ${{ ((github.event_name == 'schedule' || github.event_name == 'push') || inputs.dry_run == true) && 'Release rehearsal' || 'Release' }}
 
 on:
   workflow_dispatch:
@@ -8,6 +8,8 @@ on:
         description: "Rehearsal: run every check and build the package, but create no release"
         type: boolean
         default: false
+  push:
+    branches: [claude/project-thread-qx0s07]
   schedule:
     # Monday 04:17 UTC; scheduled runs are always rehearsals.
     - cron: "17 4 * * 1"
@@ -16,13 +18,13 @@ permissions: {}
 
 concurrency:
   # A pending rehearsal must never displace a pending release.
-  group: ${{ (github.event_name == 'schedule' || inputs.dry_run == true) && format('release-rehearsal-{0}', github.ref) || 'release-publish' }}
+  group: ${{ ((github.event_name == 'schedule' || github.event_name == 'push') || inputs.dry_run == true) && format('release-rehearsal-{0}', github.ref) || 'release-publish' }}
   cancel-in-progress: false
 
 jobs:
   check:
     name: check version and release tag
-    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule' || inputs.dry_run == true
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'schedule' || github.event_name == 'push') || inputs.dry_run == true
     runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -49,7 +51,7 @@ jobs:
 
       # VERSION on main is normally already released, so rehearsals skip this guard.
       - name: Fail if tag or release already exists
-        if: github.event_name != 'schedule' && inputs.dry_run != true
+        if: github.event_name != 'schedule' && github.event_name != 'push' && inputs.dry_run != true
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
