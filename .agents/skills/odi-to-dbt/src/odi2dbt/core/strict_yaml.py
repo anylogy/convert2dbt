@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Hashable, Mapping
 from pathlib import Path
 from typing import Any
@@ -39,8 +40,8 @@ class DuplicateKeyError(ValueError):
     """Raised when a YAML mapping defines the same key more than once at any nesting depth."""
 
 
-class _StrictSafeLoader(yaml.SafeLoader):
-    """PyYAML SafeLoader subclass that fails closed on duplicate mapping keys."""
+class _StrictMappingMixin:
+    """Reject duplicate mapping keys at any nesting depth before constructing mappings."""
 
     def _check_mapping_duplicates(self, node: yaml.MappingNode) -> None:
         seen_explicit: set[Hashable] = set()
@@ -77,15 +78,48 @@ class _StrictSafeLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
+class _StrictSafeLoader(_StrictMappingMixin, yaml.SafeLoader):
+    """PyYAML SafeLoader subclass that fails closed on duplicate mapping keys."""
+
+
+# Text on which libyaml is laxer than, or disagrees with, the Python parser: tabs, byte order
+# marks, tags, directives, "?" in flow collections, and "#" right after a block scalar header.
+# Such text goes to the Python parser, so the result never depends on which parser is present.
+_PYTHON_PARSER_ONLY_RE = re.compile(r"[\t\ufeff!?]|(?:^|\s)%|[|>][-+0-9]*#")
+
+if getattr(yaml, "__with_libyaml__", False) and hasattr(yaml, "CSafeLoader"):
+
+    class _CSafeLoaderStrict(_StrictMappingMixin, yaml.CSafeLoader):
+        """libyaml CSafeLoader subclass that fails closed on duplicate mapping keys."""
+
+    _StrictCSafeLoader: type[Any] | None = _CSafeLoaderStrict
+else:
+    _StrictCSafeLoader = None
+
+
+def _parse_yaml_strict(source: str) -> Any:
+    if (
+        _StrictCSafeLoader is not None
+        and getattr(yaml, "__with_libyaml__", False)
+        and isinstance(source, str)
+        and not _PYTHON_PARSER_ONLY_RE.search(source)
+    ):
+        try:
+            return yaml.load(source, Loader=_StrictCSafeLoader)
+        except yaml.YAMLError:
+            pass
+    return yaml.load(source, Loader=_StrictSafeLoader)
+
+
 def load_yaml_strict(source: Path | str) -> Any:
     """Parse YAML from a Path or string while rejecting duplicate keys at any nesting depth."""
     if isinstance(source, Path):
         text = source.read_text(encoding="utf-8")
         try:
-            return yaml.load(text, Loader=_StrictSafeLoader)
+            return _parse_yaml_strict(text)
         except DuplicateKeyError as exc:
             raise DuplicateKeyError(f"{source}: {exc}") from exc
-    return yaml.load(source, Loader=_StrictSafeLoader)
+    return _parse_yaml_strict(source)
 
 
 def normalize_dialect(dialect: str | None) -> str:

@@ -6,6 +6,7 @@ All configuration, proposal, reconcile, and schema YAML loaders in inf2dbt route
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,7 @@ class _StrictSafeLoader(yaml.SafeLoader):
 
 
 def _construct_mapping_strict(
-    loader: _StrictSafeLoader,
+    loader: yaml.constructor.SafeConstructor,
     node: yaml.MappingNode,
     deep: bool = False,
 ) -> dict[Any, Any]:
@@ -71,13 +72,31 @@ def _construct_mapping_strict(
             )
         seen_explicit.add(key)
 
-    return super(_StrictSafeLoader, loader).construct_mapping(node, deep=deep)
+    return yaml.constructor.SafeConstructor.construct_mapping(loader, node, deep=deep)
 
 
 _StrictSafeLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
     _construct_mapping_strict,
 )
+
+# Text on which libyaml is laxer than, or disagrees with, the Python parser: tabs, byte order
+# marks, tags, directives, "?" in flow collections, and "#" right after a block scalar header.
+# Such text goes to the Python parser, so the result never depends on which parser is present.
+_PYTHON_PARSER_ONLY_RE = re.compile(r"[\t\ufeff!?]|(?:^|\s)%|[|>][-+0-9]*#")
+
+if getattr(yaml, "__with_libyaml__", False) and hasattr(yaml, "CSafeLoader"):
+
+    class _CSafeLoaderStrict(yaml.CSafeLoader):
+        """libyaml CSafeLoader subclass that rejects duplicate keys at any nesting depth."""
+
+    _CSafeLoaderStrict.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_mapping_strict,
+    )
+    _StrictCSafeLoader: type[Any] | None = _CSafeLoaderStrict
+else:
+    _StrictCSafeLoader = None
 
 
 def load_yaml_strict(source: Path | str) -> Any:
@@ -92,6 +111,15 @@ def load_yaml_strict(source: Path | str) -> Any:
         raise TypeError(f"Expected Path or str for YAML source, got {type(source).__name__}")
 
     try:
+        if (
+            _StrictCSafeLoader is not None
+            and getattr(yaml, "__with_libyaml__", False)
+            and not _PYTHON_PARSER_ONLY_RE.search(text)
+        ):
+            try:
+                return yaml.load(text, Loader=_StrictCSafeLoader)
+            except yaml.YAMLError:
+                pass
         return yaml.load(text, Loader=_StrictSafeLoader)
     except DuplicateKeyError as exc:
         if label is not None:
