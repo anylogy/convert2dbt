@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 import jinja2
@@ -403,6 +404,7 @@ class _Checker:
                 self.expr(child, frame)
 
 
+@lru_cache(maxsize=128)
 def _parse(content: str) -> nodes.Template | str:
     try:
         return _ENV.parse(content)

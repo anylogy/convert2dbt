@@ -3210,7 +3210,7 @@ def _lower_infa_tree(
             string_vars=string_vars,
         )
 
-    return _walk(tree.copy())
+    return _walk(tree)
 
 
 def _check_no_informatica_functions(node: exp.Expression) -> None:
@@ -3316,6 +3316,7 @@ def translate_expression(
             dialect=target_write_dialect(dialect),
             comments=False,
             unsupported_level=ErrorLevel.RAISE,
+            copy=False,
         )
     except (ParseError, TokenError, UnsupportedError, _ExpressionTranslationError) as exc:
         reason = (

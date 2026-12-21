@@ -70,34 +70,17 @@ _ODI_VAR_RE = re.compile(r"(?<![A-Za-z0-9_\"])#[A-Za-z_][A-Za-z0-9_$]*\.[A-Za-z_
 _NEXTVAL_RE = re.compile(r"\.\s*(?:NEXTVAL|CURRVAL)\b", re.IGNORECASE)
 
 
+_SQL_COMMENT_OR_STRING_RE = re.compile(
+    r"(--[^\n]*)|(/\*.*?(?:\*/|\Z))|'(?:''|[^'])*'?",
+    re.DOTALL,
+)
+
+
 def _strip_sql_comments(sql: str) -> str:
-    out: list[str] = []
-    i = 0
-    n = len(sql)
-    while i < n:
-        ch = sql[i]
-        if ch == "'":
-            j = i + 1
-            while j < n:
-                if sql[j] == "'":
-                    if j + 1 < n and sql[j + 1] == "'":
-                        j += 2
-                        continue
-                    break
-                j += 1
-            out.append(sql[i : j + 1])
-            i = j + 1
-        elif sql.startswith("--", i):
-            j = sql.find("\n", i)
-            i = n if j == -1 else j
-        elif sql.startswith("/*", i):
-            j = sql.find("*/", i + 2)
-            out.append(" ")
-            i = n if j == -1 else j + 2
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+    return _SQL_COMMENT_OR_STRING_RE.sub(
+        lambda m: "" if m.group(1) is not None else (" " if m.group(2) is not None else m.group(0)),
+        sql,
+    )
 
 
 def find_leftover_odi_tokens(sql_text: str) -> list[str]:
