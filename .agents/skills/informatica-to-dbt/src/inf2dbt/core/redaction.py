@@ -6,7 +6,7 @@
   `escaping.jinja_text`, so dbt prints it and runs none of it.
 - `unmasked_literal_counts` and `prompt_leak_counts` report what the redactor would still mask.
   They run the same scanner as the redactor, so the outbound leak check agrees with it.
-- `scrub_credentials` and `scrub_secrets` scrub text irreversibly for diagnostics, generated
+- `scrub_credentials` and `redact_secrets` scrub text irreversibly for diagnostics, generated
   TODO comments, logs and the ledger.
 - `operator_gate_problem` refuses the unsafe switches (`--no-redact-literals`,
   `--allow-external-egress`) unless the operator set the matching environment variable.
@@ -267,11 +267,10 @@ _QUOTE_RE = re.compile(r"['\"]")
 _JINJA_CLOSERS = {"{{": "}}", "{%": "%}", "{#": "#}"}
 _PLAIN_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$#]*$")
 _JINJA_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$#.]*$")
-_FORMAT_MASK_RE = re.compile(
-    r"^(?:SYYYY|YYYY|RRRR|YYY|YY|RR|MONTH|MON|MM|DDD|DD|DY|DAY|HH24|HH12|HH|MI|SSSSS|SS|"
-    r"FF[1-9]?|AM|PM|WW|IW|TZH|TZM|TZR|FM|FX|[-/.:,; T])+$",
-    re.IGNORECASE,
-)
+_FORMAT_MASK_TOKENS = tuple(
+    "SYYYY YYYY RRRR YYY YY RR MONTH MON MM DDD DD DY DAY HH24 HH12 HH MI SSSSS SS "
+    "FF FF1 FF2 FF3 FF4 FF5 FF6 FF7 FF8 FF9 AM PM WW IW TZH TZM TZR FM FX".split()
+) + tuple("-/.:,; T")
 _JINJA_FIRST_ARG_RE = re.compile(r"\b(?:ref|source|var)\s*\(\s*$")
 _JINJA_SECOND_ARG_RE = re.compile(r"\b(?:ref|source)\s*\(\s*(['\"])[^'\"]*\1\s*,\s*$")
 _JINJA_CONFIG_KW_RE = re.compile(r"\bconfig\s*\((?:[^()]|\([^()]*\))*?\b\w+\s*=\s*$")
@@ -291,11 +290,28 @@ def _quoted_end(text: str, start: int) -> int:
         return j + 1
 
 
+def _is_format_mask(body: str) -> bool:
+    """True when body is only date format tokens, in time linear in its length.
+
+    Tokens overlap (YY, YYY, YYYY), so a repeated regex group backtracks exponentially.
+    """
+    text = body.upper()
+    if not body or not body.isascii():
+        return False
+    reachable = {0}
+    for pos in range(len(text)):
+        if pos in reachable:
+            reachable.update(
+                pos + len(token) for token in _FORMAT_MASK_TOKENS if text.startswith(token, pos)
+            )
+    return len(text) in reachable
+
+
 def _harmless_single(inner: str) -> bool:
     body = inner.replace("''", "'").strip()
     if len(body) <= 1 or _ANY_TOKEN_RE.fullmatch(body):
         return True
-    return bool(_FORMAT_MASK_RE.match(body))
+    return _is_format_mask(body)
 
 
 def _harmless_double(inner: str) -> bool:
@@ -631,7 +647,7 @@ def scrub_pii(text: str) -> str:
     return out
 
 
-def scrub_secrets(text: str) -> str:
+def redact_secrets(text: str) -> str:
     """Scrub credentials and PII shapes from text irreversibly (diagnostics, comments, logs)."""
     if not text:
         return text

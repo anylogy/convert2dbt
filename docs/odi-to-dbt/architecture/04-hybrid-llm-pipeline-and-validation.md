@@ -21,7 +21,7 @@ All LLM traffic runs strictly inside the corporate network perimeter with zero p
   Restored values are export text, so `restore_for_dbt` writes each one with `escaping.jinja_text`: dbt prints it and runs none of it.
   The outbound check (`check_prompt_for_leaks`) runs the same scanner on every string of each `<untrusted_data>` payload and the shape check on the operator prompt, so it blocks exactly what the redactor would still mask.
   `--no-redact-literals` needs the operator setting `LLM_ALLOW_UNREDACTED_PROMPTS=1`; even then, credential and PII shapes block the request.
-  Diagnostics, generated `TODO` comments, run logs and the ledger carry irreversibly scrubbed excerpts (`scrub_secrets`).
+  Diagnostics, generated `TODO` comments, run logs and the ledger carry irreversibly scrubbed excerpts (`redact_secrets`).
 - **Path Containment Guard (`ODI-SEC-003`):** All emitted file paths (derived from untrusted XML mapping/table/package names) are sanitized, resolved, and verified to remain strictly inside the target `--dbt-dir` or `--airflow-dags-dir` root (blocking `../` traversal and symlink escapes).
 - **Export-Text Escaping (`ODI-SEC-008`, #76, #77):** Every string from the export goes through one function of `core/escaping.py` (identical in both skills) for the position it is written into.
   Python string literals use `py_str` / `py_literal`, Airflow templated fields (`op_args`, `op_kwargs`) use `airflow_literal`, `#` comments use `hash_comment` (which also breaks a PEP 263 coding cookie), dbt `--` comments use `sql_comment`, and dbt YAML uses `dbt_yaml_str` / `dbt_yaml_value`.

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from inf2dbt.core.redaction import scrub_secrets
+from inf2dbt.core.redaction import redact_secrets
 from inf2dbt.ingest.attribute_accounting import SEMANTIC_TRANSFORMATION_ATTRIBUTES
 from inf2dbt.models.ir import MappingIR, NodeIR
 
@@ -212,7 +212,7 @@ def sanitize_sql_comment(text: str, *, limit: int = 140) -> str:
     Every TODO comment and diagnostic excerpt of source SQL goes through here, so a password in
     Pre/Post SQL (IDENTIFIED BY, user/password@host, LOGON) never reaches generated files.
     """
-    cleaned = re.sub(r"\s+", " ", scrub_secrets(text)).strip().replace("*/", "* /")
+    cleaned = re.sub(r"\s+", " ", redact_secrets(text)).strip().replace("*/", "* /")
     if len(cleaned) <= limit:
         return cleaned
     return cleaned[: limit - 3] + "..."

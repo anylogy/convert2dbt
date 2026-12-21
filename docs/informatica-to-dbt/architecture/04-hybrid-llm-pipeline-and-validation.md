@@ -26,7 +26,7 @@ To enforce the air-gapped domestic boundary defined in [README.md](./README.md#c
    `--no-redact-literals` needs the operator setting `LLM_ALLOW_UNREDACTED_PROMPTS=1`; even then, credential and PII shapes block the request (`INF-SEC-002`).
    `core/redaction.py` is identical in both skills.
    Restored values are export text, so `restore_for_dbt` writes each one with `escaping.jinja_text`: dbt prints it and runs none of it.
-   Diagnostics, generated `TODO` comments, run logs and the ledger carry irreversibly scrubbed excerpts (`scrub_secrets`).
+   Diagnostics, generated `TODO` comments, run logs and the ledger carry irreversibly scrubbed excerpts (`redact_secrets`).
 4. **Export-Text Escaping (`INF-SEC-005`, #76, #77):**
    Every string from the export goes through one function of `core/escaping.py` (identical in both skills) for the position it is written into.
    Python string literals use `py_str` / `py_literal`, Airflow templated fields (`op_kwargs`, `bash_command`, a `FileSensor` `filepath`) use `airflow_literal`, `#` comments use `hash_comment` (which also breaks a PEP 263 coding cookie), dbt `--` comments use `sql_comment`, and dbt YAML uses `dbt_yaml_str` / `dbt_yaml_value`.
