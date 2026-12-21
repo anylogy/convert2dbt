@@ -22,11 +22,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
-import openai
-import sqlglot
-from sqlglot import exp
-from sqlglot.errors import ParseError, TokenError
-
 from odi2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir
 from odi2dbt.convert.blocking import todo_codes
 from odi2dbt.convert.dbt_emitter import escaped_jinja_diagnostics
@@ -47,7 +42,6 @@ from odi2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
 from odi2dbt.models.ir import MappingIR
 from odi2dbt.models.proposal import HierarchyProposal
 from odi2dbt.validate.jinja_allowlist import find_forbidden_constructs
-from odi2dbt.validate.static_validator import validate_dbt_project_static
 
 _LEADING_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*", re.IGNORECASE)
 LLM_EDITABLE_KINDS = frozenset({"sql_model", "snapshot"})
@@ -96,6 +90,8 @@ def _validate_accepted_files(
     config: ProjectConfig,
 ) -> list[ConversionDiagnostic]:
     """Run static + Schema-Freeze validation (without warehouse EXPLAIN) on accepted files."""
+    from odi2dbt.validate.static_validator import validate_dbt_project_static
+
     with tempfile.TemporaryDirectory(prefix="odi2dbt_llm_chk_") as tmp:
         root = Path(tmp).resolve()
         own_paths: set[Path] = set()
@@ -241,6 +237,10 @@ def _refs_and_sources(content: str) -> tuple[set[str], set[tuple[str, str]], boo
 
 def _final_columns(content: str, dialect: str) -> list[str] | None:
     """Final projection names of a model (lower case, '*' kept), or None if not parseable."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import ParseError, TokenError
+
     from odi2dbt.validate.dbt_jinja import DbtJinjaRenderer, DbtRenderError
 
     try:
@@ -446,6 +446,8 @@ class HybridLlmEngine:
         )
         if self._injected_client is not None:
             return self._injected_client
+        import openai
+
         verify: ssl.SSLContext | bool = (
             ssl.create_default_context(cafile=self.ca_bundle) if self.ca_bundle else True
         )

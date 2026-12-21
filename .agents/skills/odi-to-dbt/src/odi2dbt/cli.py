@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from datetime import UTC, datetime
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -23,7 +24,6 @@ from odi2dbt.analyze.graph import build_component_graph
 from odi2dbt.analyze.lookup_seeds import mapping_lookup_seeds
 from odi2dbt.analyze.reusable import ReusableMappingIndex, count_reusable_callers
 from odi2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir
-from odi2dbt.convert.blocking import enforce_blocking_markers
 from odi2dbt.convert.cosmos_emitter import (
     DEFAULT_DBT_EXECUTABLE_PATH,
     DEFAULT_DBT_PROJECT_PATH,
@@ -49,25 +49,8 @@ from odi2dbt.convert.dbt_emitter import (
     render_template,
 )
 from odi2dbt.convert.dbt_packages import install_vendored_packages
-from odi2dbt.convert.deterministic import DeterministicOdiEngine
 from odi2dbt.convert.egress_guard import EgressBlockedError, sanitize_diagnostic_text
 from odi2dbt.convert.engine import ConversionResult, GeneratedFile
-from odi2dbt.convert.expr_translator import odi_var_name, use_run_id_var
-from odi2dbt.convert.legacy_tests import (
-    ModelTargetRef,
-    RelationCatalog,
-    SourceTableRef,
-    apply_fk_specs_to_columns,
-    ref_call,
-    source_call,
-    strip_relationships_tests,
-)
-from odi2dbt.convert.llm_engine import (
-    LLM_EDITABLE_KINDS,
-    HybridLlmEngine,
-    has_llm_fixable_todo,
-    has_sql_fixable_blocker,
-)
 from odi2dbt.core import dag_manifests
 from odi2dbt.core.approval import (
     ApprovalRefusedError,
@@ -135,7 +118,6 @@ from odi2dbt.propose.hierarchy_planner import (
     proposal_filename,
     write_proposal_yaml,
 )
-from odi2dbt.reconcile.runner import ReconcileSuiteConfig, run_reconciliation_suite
 from odi2dbt.state.ledger import (
     LedgerIntegrityError,
     SignOffRefusedError,
@@ -144,16 +126,32 @@ from odi2dbt.state.ledger import (
     hash_relative_files,
     prompt_pack_metadata,
 )
-from odi2dbt.validate.dbt_jinja import snapshot_name
-from odi2dbt.validate.dbt_validator import find_dbt_executable, validate_dbt_compile
 from odi2dbt.validate.provenance_check import (
     DriftStatus,
     IrSourceIndex,
     audit_drift,
     check_provenance_hashes,
 )
-from odi2dbt.validate.recce_runner import run_recce_checks
-from odi2dbt.validate.static_validator import provenance_mapping, validate_dbt_project_static
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "HybridLlmEngine": "odi2dbt.convert.llm_engine",
+    "find_dbt_executable": "odi2dbt.validate.dbt_validator",
+    "validate_dbt_compile": "odi2dbt.validate.dbt_validator",
+    "validate_dbt_project_static": "odi2dbt.validate.static_validator",
+}
+
+
+def __getattr__(name: str) -> Any:
+    mod_name = _LAZY_EXPORTS.get(name)
+    if mod_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(mod_name), name)
+    globals()[name] = value
+    return value
+
+
+def _lazy(name: str) -> Any:
+    return globals()[name] if name in globals() else __getattr__(name)
 
 _ascii_fold = ascii_fold
 _safe_filename = safe_ir_filename
@@ -386,6 +384,8 @@ def _collect_active_test_rel_paths(dbt_dir: Path, active_mapping_names: set[str]
     tests_dir = root / "tests"
     if not tests_dir.is_dir() or not active_mapping_names:
         return set()
+    from odi2dbt.validate.static_validator import provenance_mapping
+
     want = {
         provenance_name(name).strip().lower() for name in active_mapping_names if name and name.strip()
     }
@@ -1307,6 +1307,16 @@ def _merge_shared_yaml(
     dbt_dir: Path | None = None,
 ) -> tuple[list[GeneratedFile], list[ConversionDiagnostic], dict[int, tuple[str, ...]]]:
     """Render sources.yml / models.yml deterministically from converted proposals."""
+    from odi2dbt.convert.legacy_tests import (
+        ModelTargetRef,
+        RelationCatalog,
+        SourceTableRef,
+        apply_fk_specs_to_columns,
+        ref_call,
+        source_call,
+        strip_relationships_tests,
+    )
+
     diags: list[ConversionDiagnostic] = []
     affected: dict[int, tuple[str, ...]] = {}
     sources: dict[str, dict[str, Any]] = {}
@@ -1525,6 +1535,8 @@ def _merge_shared_yaml(
 def _merge_vars(
     results: list[tuple[HierarchyProposal, MappingIR, ConversionResult]],
 ) -> tuple[dict[str, str], list[ConversionDiagnostic], dict[int, tuple[str, ...]]]:
+    from odi2dbt.convert.expr_translator import odi_var_name
+
     merged: dict[str, tuple[str, str]] = {}
     diags: list[ConversionDiagnostic] = []
     affected: dict[int, tuple[str, ...]] = {}
@@ -1578,6 +1590,8 @@ def _fixable_errors(
     sent to the LLM: it can rewrite only this mapping's models and snapshots, so a retry
     cannot help. `validate` still reports them.
     """
+    from odi2dbt.convert.llm_engine import LLM_EDITABLE_KINDS, has_llm_fixable_todo
+
     own = {
         (dbt_dir / Path(f.relative_path)).resolve(): f.content
         for f in files
@@ -1607,6 +1621,9 @@ def _dbt_compile_fix_errors(
     single_mapping: bool,
 ) -> list[ConversionDiagnostic]:
     """Run offline dbt compile scoped to `files` (+ upstream refs) and return ODI-VAL-003 errors."""
+    from odi2dbt.convert.llm_engine import LLM_EDITABLE_KINDS
+    from odi2dbt.validate.dbt_jinja import snapshot_name
+
     own_files = [f for f in files if f.file_kind in LLM_EDITABLE_KINDS]
     if not own_files:
         return []
@@ -1616,7 +1633,7 @@ def _dbt_compile_fix_errors(
             for f in own_files
         }
     )
-    comp_rep = validate_dbt_compile(
+    comp_rep = _lazy("validate_dbt_compile")(
         dbt_dir,
         offline_stubs=True,
         command="compile",
@@ -1640,6 +1657,10 @@ def _dbt_compile_fix_errors(
 
 
 def _cmd_convert(args: argparse.Namespace) -> int:
+    from odi2dbt.convert.blocking import enforce_blocking_markers
+    from odi2dbt.convert.deterministic import DeterministicOdiEngine
+    from odi2dbt.convert.expr_translator import odi_var_name, use_run_id_var
+
     t0 = time.monotonic()
     schema_freeze = _coerce_bool_flag(args.schema_freeze, flag="--schema-freeze")
     target_dialect = normalize_dialect(args.target_dialect)
@@ -1704,7 +1725,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         }
         if reusables:
             llm_kwargs["reusable_mappings"] = reusables
-        engine: Any = HybridLlmEngine(**llm_kwargs)
+        engine: Any = _lazy("HybridLlmEngine")(**llm_kwargs)
     else:
         engine = deterministic
 
@@ -2077,6 +2098,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     det_ms = _elapsed_ms(det_t0)
                     use_hybrid = False
                     if args.mode == "hybrid":
+                        from odi2dbt.convert.llm_engine import has_sql_fixable_blocker
+
                         rec = assess_mapping(m, reusable_mappings=reusables)
                         route = rec.active_route or rec.route
                         use_hybrid = route == "HYBRID_LLM" or has_sql_fixable_blocker(det_result)
@@ -2288,7 +2311,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                                 for f in result.files
                                 if Path(f.relative_path).as_posix().lower() not in contested
                             ]
-                            static_rep = validate_dbt_project_static(
+                            static_rep = _lazy("validate_dbt_project_static")(
                                 dbt_dir,
                                 target_dialect=target_dialect,
                                 mappings=[m],
@@ -2320,7 +2343,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                                 not fixable
                                 and not pkg_bad
                                 and not unfixable_ir_err
-                                and find_dbt_executable() is not None
+                                and _lazy("find_dbt_executable")() is not None
                             ):
                                 dbt_fixable = _dbt_compile_fix_errors(
                                     dbt_dir, files=own_files, single_mapping=single_requested
@@ -2840,7 +2863,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 recce=args.recce,
                 schema_freeze=schema_freeze,
             )
-            static_rep = validate_dbt_project_static(
+            static_rep = _lazy("validate_dbt_project_static")(
                 dbt_dir,
                 target_dialect=target_dialect,
                 mappings=mappings or None,
@@ -2849,7 +2872,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 packages_mode=args.packages_mode,
                 airflow_dags_dir=airflow_dags_dir,
             )
-            dbt_rep = validate_dbt_compile(
+            dbt_rep = _lazy("validate_dbt_compile")(
                 dbt_dir,
                 offline_stubs=args.offline_stubs,
                 profiles_dir=profiles_dir,
@@ -2858,7 +2881,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 timeout_s=args.timeout,
             )
             compile_rep = (
-                validate_dbt_compile(
+                _lazy("validate_dbt_compile")(
                     dbt_dir,
                     offline_stubs=args.offline_stubs,
                     profiles_dir=profiles_dir,
@@ -2869,7 +2892,12 @@ def _cmd_validate(args: argparse.Namespace) -> int:
                 if args.dbt_compile and dbt_rep.passed
                 else None
             )
-            recce_rep = run_recce_checks(dbt_dir, timeout_s=args.timeout) if args.recce else None
+            if args.recce:
+                from odi2dbt.validate.recce_runner import run_recce_checks
+
+                recce_rep = run_recce_checks(dbt_dir, timeout_s=args.timeout)
+            else:
+                recce_rep = None
 
             gates: dict[str, str] = {
                 "static": static_rep.static_status,
@@ -3070,6 +3098,7 @@ def _cycle_id_arg(value: str) -> str:
 def _cmd_reconcile(args: argparse.Namespace) -> int:
     from odi2dbt.convert.egress_guard import sanitize_diagnostic_text
     from odi2dbt.reconcile.query_builder import parse_partition_window
+    from odi2dbt.reconcile.runner import ReconcileSuiteConfig, run_reconciliation_suite
     from odi2dbt.state.ledger import mask_samples
 
     suite, config_digest = ReconcileSuiteConfig.from_yaml_with_digest(
@@ -3494,6 +3523,8 @@ def _cmd_signoff(args: argparse.Namespace) -> int:
     lock_timeout = _resolve_lock_timeout(getattr(args, "lock_timeout", None))
     required_cycles_by_model: dict[str, int] | None = None
     if args.config:
+        from odi2dbt.reconcile.runner import ReconcileSuiteConfig
+
         try:
             suite = ReconcileSuiteConfig.from_yaml(Path(args.config).expanduser().resolve())
         except (FileNotFoundError, OSError, ValueError) as exc:

@@ -6,9 +6,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
-import sqlglot
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlglot.errors import ParseError, TokenError
 
 from odi2dbt.core.strict_yaml import load_yaml_strict, normalize_dialect
 
@@ -34,6 +32,9 @@ def _validate_sql_datatype(raw_type: str, context: str) -> str:
                 raise ValueError(f"{context} has unbalanced parentheses: '{raw_type}'")
     if depth != 0:
         raise ValueError(f"{context} has unbalanced parentheses: '{raw_type}'")
+    import sqlglot
+    from sqlglot.errors import ParseError, TokenError
+
     try:
         sqlglot.parse_one(f"CAST(x AS {val})")
     except (ParseError, TokenError, ValueError) as exc:
