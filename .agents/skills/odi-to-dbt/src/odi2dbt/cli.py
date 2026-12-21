@@ -2014,15 +2014,19 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     latency_ms=latency_ms,
                 )
 
+            main_pid = os.getpid()
+
             def _precompute_det(
                 item: tuple[Path, HierarchyProposal, MappingIR],
-            ) -> tuple[ConversionResult | None, int]:
+            ) -> tuple[ConversionResult | Exception, int]:
                 _pf, p_item, m_item = item
                 det_t0 = time.monotonic()
                 try:
                     return deterministic.convert(m_item, p_item, cfg), _elapsed_ms(det_t0)
-                except Exception:
-                    return None, _elapsed_ms(det_t0)
+                except Exception as exc:
+                    if os.getpid() != main_pid:
+                        raise  # map_ordered runs the item again in the main process
+                    return exc, _elapsed_ms(det_t0)
 
             precomputed = map_ordered(_precompute_det, [*skipped_approved, *approved], jobs=jobs)
             precomputed_skipped = precomputed[: len(skipped_approved)]
@@ -2042,23 +2046,16 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     proposal_path=str(prop_file),
                     preserve_existing_approver=True,
                 )
-                skip_t0 = time.monotonic()
-                try:
-                    if pre_res is None:
-                        skip_res = deterministic.convert(m, prop, cfg)
-                        skip_ms = _elapsed_ms(skip_t0)
-                    else:
-                        skip_res = pre_res
-                        skip_ms = pre_ms
-                except Exception as exc:
+                if isinstance(pre_res, Exception):
                     _record_mapping_failure(
                         m,
-                        exc,
+                        pre_res,
                         phase="convert",
                         engine_name=deterministic.name,
-                        latency_ms=_elapsed_ms(skip_t0),
+                        latency_ms=pre_ms,
                     )
                     continue
+                skip_res, skip_ms = pre_res, pre_ms
                 all_diags.extend(skip_res.diagnostics)
                 statuses.append(skip_res.status)
                 ledger.record_conversion(
@@ -2113,17 +2110,13 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     proposal_path=str(prop_file),
                     preserve_existing_approver=True,
                 )
-                item_t0 = time.monotonic()
+                item_t0 = time.monotonic() - pre_ms / 1000
                 cur_engine_name = deterministic.name
                 cur_model: str | None = None
                 try:
-                    if pre_res is None:
-                        det_t0 = time.monotonic()
-                        det_result = deterministic.convert(m, prop, cfg)
-                        det_ms = _elapsed_ms(det_t0)
-                    else:
-                        det_result = pre_res
-                        det_ms = pre_ms
+                    if isinstance(pre_res, Exception):
+                        raise pre_res
+                    det_result, det_ms = pre_res, pre_ms
                     use_hybrid = False
                     if args.mode == "hybrid":
                         from odi2dbt.convert.llm_engine import has_sql_fixable_blocker
