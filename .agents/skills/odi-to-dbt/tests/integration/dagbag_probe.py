@@ -30,10 +30,10 @@ def main(dag_folder: str, *, warm: bool = False) -> int:
     cosmos.settings.enable_cache = False
     if warm:
         first = sorted(Path(dag_folder).rglob("*.py"))[0]
-        DagBag(dag_folder=str(first), include_examples=False)
+        DagBag(dag_folder=str(first))
 
     started = time.monotonic()
-    dagbag = DagBag(dag_folder=dag_folder, include_examples=False)
+    dagbag = DagBag(dag_folder=dag_folder)
     wall = time.monotonic() - started
     stats = [
         {

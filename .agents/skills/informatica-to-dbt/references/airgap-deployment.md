@@ -201,6 +201,8 @@ The two skills use the same flags and the same layout.
 The runtime wheelhouse (`vendor/wheels/runtime/`, installed with `INSTALL_RUNTIME=1` in Step 2) contains dbt-core 1.12.x, `dbt-duckdb`, `dbt-oracle` and `python-oracledb`, pinned with hashes in `requirements-runtime.lock.txt`.
 Install it into a dedicated venv on each worker and give that venv's `bin/dbt` to `--airflow-dbt-executable`.
 The same lock pins Apache Airflow and astronomer-cosmos at the versions the generated DAGs are tested with.
+The generated DAGs need Airflow 3 (they import from `airflow.sdk` and `airflow.providers.standard`); CI imports them with the pinned Airflow 3.4.1 and Cosmos 1.16.1.
+The DAGs never run `dbt deps` (`install_dbt_deps=False`), so ship the project with the `dbt_packages/` that `dbt deps` wrote when you built the manifest.
 If the workers' Airflow is managed separately, keep it at those versions so the DAGs import as tested.
 
 ### profiles.yml

@@ -8,9 +8,9 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from airflow import DAG
-from airflow.exceptions import AirflowFailException
-from airflow.operators.python import PythonOperator
+from airflow.sdk import DAG
+from airflow.sdk.exceptions import AirflowFailException
+from airflow.providers.standard.operators.python import PythonOperator
 
 DAG_ID = {{ shared_staging_dag_id | py_str }}
 DBT_PROJECT_PATH = Path({{ dbt_project_path | py_str }})
@@ -56,13 +56,13 @@ SHARED_STAGING = _shared_staging()
 
 
 def _build_shared_staging(**context: object) -> None:
-    from airflow.models import Variable
+    from airflow.sdk import Variable
 
     staging = _shared_staging()
     views = staging["views"]
     for reason in sorted(staging["held_back"].values()):
         print(f"Not built here (the DAGs that read it do not import): {reason}")
-    recorded = Variable.get(SHARED_STAGING_VARIABLE, default_var={}, deserialize_json=True)
+    recorded = Variable.get(SHARED_STAGING_VARIABLE, default={}, deserialize_json=True)
     if not isinstance(recorded, dict):
         recorded = {}
     dag_run = context.get("dag_run")

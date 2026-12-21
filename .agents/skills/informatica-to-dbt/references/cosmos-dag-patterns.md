@@ -6,10 +6,13 @@ Load this reference when generating or customizing Airflow orchestration DAGs fr
 
 1. **Zero Runtime Network Egress:**
    Always configure `ExecutionMode.LOCAL` pointing to the pre-installed `dbt-core v1` binary (`DBT_EXECUTABLE_PATH`) and `LoadMode.DBT_MANIFEST` pointing to the group's manifest slice under `target/dag_manifests/` (see "DAG Layout at Estate Scale" below).
-   Never invoke `dbt deps` or remote package downloads inside Airflow scheduler or worker tasks.
+   Never invoke `dbt deps` or remote package downloads inside Airflow scheduler or worker tasks: every `ProjectConfig` sets `install_dbt_deps=False`, so the packages come from the deployed `dbt_packages/` (see airgap-deployment.md "Step 6").
 2. **Explicit Trigger Model:**
    Every DAG follows the `trigger` block of its approved proposal (see "Trigger Model" below), with `catchup=False` and `max_active_runs=1` unless the reviewer sets `trigger.max_active_runs`.
-3. **Strict DAG Syntax Safety:**
+3. **Airflow 3 Task SDK:**
+   DAGs target Airflow 3 (the version pinned in `requirements-runtime.in`): operators and sensors come from `airflow.providers.standard`, and `DAG`, `TriggerRule`, `Variable` and the exceptions from `airflow.sdk`.
+   Tasks cannot query the metadata database, so the link gates and fail-parent checks read the states of their own DAG run with `task_instance.get_task_states(...)` and fail when it returns nothing.
+4. **Strict DAG Syntax Safety:**
    Every emitted DAG file under `airflow/dags/dag_<workflow>.py` must pass Python `ast.parse()` with zero syntax errors (`INF-VAL-003`).
 
 ## Deployment Paths

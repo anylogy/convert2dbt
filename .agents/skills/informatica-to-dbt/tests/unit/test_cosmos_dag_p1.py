@@ -109,20 +109,22 @@ def airflow_stubs(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Registry]:
             setattr(mod, key, value)
         monkeypatch.setitem(sys.modules, name, mod)
 
-    _mod("airflow", DAG=_Dag)
+    _mod("airflow")
+    _mod("airflow.providers")
+    _mod("airflow.providers.standard")
+    _mod("airflow.sdk", DAG=_Dag)
     _mod(
-        "airflow.exceptions",
+        "airflow.sdk.exceptions",
         AirflowFailException=AirflowFailError,
         AirflowSkipException=AirflowSkipError,
     )
-    _mod("airflow.operators")
-    _mod("airflow.operators.bash", BashOperator=_Bash)
-    _mod("airflow.operators.empty", EmptyOperator=_Empty)
-    _mod("airflow.operators.python", PythonOperator=_Python)
-    _mod("airflow.sensors")
-    _mod("airflow.sensors.python", PythonSensor=_Sensor)
-    _mod("airflow.utils")
-    _mod("airflow.utils.trigger_rule", TriggerRule=_Enum())
+    _mod("airflow.providers.standard.operators")
+    _mod("airflow.providers.standard.operators.bash", BashOperator=_Bash)
+    _mod("airflow.providers.standard.operators.empty", EmptyOperator=_Empty)
+    _mod("airflow.providers.standard.operators.python", PythonOperator=_Python)
+    _mod("airflow.providers.standard.sensors")
+    _mod("airflow.providers.standard.sensors.python", PythonSensor=_Sensor)
+    sys.modules["airflow.sdk"].TriggerRule = _Enum()
     _mod(
         "cosmos",
         DbtDag=_Group,
@@ -140,17 +142,18 @@ def airflow_stubs(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Registry]:
 
 
 class _TI:
-    def __init__(self, task_id: str, state: str | None) -> None:
+    """The Task SDK RuntimeTaskInstance surface that the generated callables use."""
+
+    def __init__(self, task_id: str, run_states: dict[str, str | None]) -> None:
         self.task_id = task_id
-        self.state = state
+        self.run_states = run_states
+
+    def get_task_states(self, dag_id: str, run_ids: list[str]) -> dict[str, dict[str, Any]]:
+        assert run_ids == [_RUN_ID]
+        return {_RUN_ID: dict(self.run_states)}
 
 
-class _DagRun:
-    def __init__(self, states: dict[str, str | None]) -> None:
-        self.states = states
-
-    def get_task_instances(self) -> list[_TI]:
-        return [_TI(tid, st) for tid, st in self.states.items()]
+_RUN_ID = "manual__2026-01-01T00:00:00+00:00"
 
 
 def _ti_id(node: _Node) -> str:
@@ -183,7 +186,7 @@ def run_dag(
             elif rule == "ALL_SUCCESS" and any(s == "skipped" for s in ups):
                 state = "skipped"
             elif node.kind == "python":
-                ctx = {"dag_run": _DagRun(ti_states), "task_instance": _TI(nid, "running")}
+                ctx = {"run_id": _RUN_ID, "task_instance": _TI(nid, ti_states)}
                 try:
                     node.kwargs["python_callable"](**node.kwargs.get("op_kwargs", {}), **ctx)
                     state = "success"
