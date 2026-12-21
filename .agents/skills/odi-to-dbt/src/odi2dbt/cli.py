@@ -1659,8 +1659,11 @@ def _dbt_compile_fix_errors(
 
 def _cmd_convert(args: argparse.Namespace) -> int:
     from odi2dbt.convert.blocking import enforce_blocking_markers
+    from odi2dbt.convert.dbt_emitter import _resolve_templates_dir
     from odi2dbt.convert.deterministic import DeterministicOdiEngine
     from odi2dbt.convert.expr_translator import odi_var_name, use_run_id_var
+    from odi2dbt.convert.result_codec import decode_result, encode_result
+    from odi2dbt.core.result_store import ResultStore, input_key, tool_fingerprint
 
     t0 = time.monotonic()
     jobs = resolve_jobs(args.jobs)
@@ -1872,6 +1875,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     total_unchanged = 0
     skipped_human: list[str] = []
     cosmos_emitted = 0
+    mappings_reused = 0
+    reused_by_artifact: dict[str, bool] = {}
     conv_rows: list[dict[str, object]] = list(rejected)
     statuses: list[str] = []
     orphans: list[Path] = []
@@ -2012,7 +2017,39 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     diagnostic_code=diag.code,
                     message=diag.message,
                     latency_ms=latency_ms,
+                    reused=False,
                 )
+
+            pre_items = [*skipped_approved, *approved]
+            # Without an approved mapping, convert does not create the dbt folder.
+            fingerprint = (
+                tool_fingerprint([Path(__file__).resolve().parent, _resolve_templates_dir()])
+                if args.reuse_results and pre_items and (approved or dbt_dir.exists())
+                else ""
+            )
+            store = ResultStore(dbt_dir / ".odi2dbt" / "results")
+            store_keys: dict[int, tuple[str, str]] = {}
+            # (result or error, latency, reused) for each entry of pre_items
+            pre_by_idx: dict[int, tuple[ConversionResult | Exception, int, bool]] = {}
+            if fingerprint:
+                run_key = [
+                    fingerprint,
+                    deterministic.name,
+                    target_dialect,
+                    input_key([cfg.model_dump(mode="json")]),
+                    input_key([r.model_dump(mode="json") for r in reusables]),
+                ]
+                prop_keys: dict[Path, str] = {}
+                for i, (prop_file, prop, m) in enumerate(pre_items):
+                    if prop_file not in prop_keys:
+                        prop_keys[prop_file] = input_key([prop.model_dump(mode="json")])
+                    store_keys[i] = (
+                        m.artifact_id,
+                        input_key([*run_key, prop_keys[prop_file], m.model_dump(mode="json")]),
+                    )
+                    stored = decode_result(store.load(*store_keys[i]), m.artifact_id)
+                    if stored is not None:
+                        pre_by_idx[i] = (stored, 0, True)
 
             main_pid = os.getpid()
 
@@ -2028,11 +2065,21 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                         raise  # map_ordered runs the item again in the main process
                     return exc, _elapsed_ms(det_t0)
 
-            precomputed = map_ordered(_precompute_det, [*skipped_approved, *approved], jobs=jobs)
+            to_convert = [i for i in range(len(pre_items)) if i not in pre_by_idx]
+            converted = map_ordered(_precompute_det, [pre_items[i] for i in to_convert], jobs=jobs)
+            for i, (pre_res, pre_ms) in zip(to_convert, converted, strict=True):
+                pre_by_idx[i] = (pre_res, pre_ms, False)
+                if (
+                    i in store_keys
+                    and not isinstance(pre_res, Exception)
+                    and (payload := encode_result(pre_res)) is not None
+                ):
+                    store.save(*store_keys[i], payload)
+            precomputed = [pre_by_idx[i] for i in range(len(pre_items))]
             precomputed_skipped = precomputed[: len(skipped_approved)]
             precomputed_approved = precomputed[len(skipped_approved) :]
 
-            for (prop_file, prop, m), (pre_res, pre_ms) in zip(
+            for (prop_file, prop, m), (pre_res, pre_ms, pre_reused) in zip(
                 skipped_approved, precomputed_skipped, strict=True
             ):
                 ledger.record_proposal_approval(
@@ -2083,12 +2130,14 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                         "diagnostics": len(skip_res.diagnostics),
                     }
                 )
+                mappings_reused += int(pre_reused)
                 run_logger.log(
                     "mapping_skipped",
                     artifact_id=m.artifact_id,
                     engine=skip_res.engine_name,
                     status=skip_res.status,
                     latency_ms=skip_ms,
+                    reused=pre_reused,
                 )
 
             raw_runs: list[
@@ -2096,7 +2145,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             ] = []
             shared_rm_content: dict[str, tuple[str, str]] = {}
             shared_staging_content: dict[str, tuple[str, str]] = {}
-            for (prop_file, prop, m), (pre_res, pre_ms) in zip(
+            for (prop_file, prop, m), (pre_res, pre_ms, pre_reused) in zip(
                 approved, precomputed_approved, strict=True
             ):
                 ledger.record_proposal_approval(
@@ -2137,6 +2186,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     else:
                         result = det_result
                         conv_ms = det_ms
+                    reused_by_artifact[m.artifact_id] = pre_reused and not use_hybrid
                     if args.mode == "agent-native":
                         result.engine_name = "agent-native-draft"
                     for gf in result.files:
@@ -2614,6 +2664,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                         "diagnostics": len(diags),
                     }
                 )
+                was_reused = reused_by_artifact.get(m.artifact_id, False)
+                mappings_reused += int(was_reused)
                 run_logger.log(
                     "mapping_converted",
                     level="INFO" if result.status == "CONVERTED" else "WARNING",
@@ -2628,6 +2680,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     ),
                     diagnostics_count=len(diags),
                     latency_ms=conv_ms,
+                    reused=was_reused,
                 )
 
             all_diags.extend(project_diags)
@@ -2752,6 +2805,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         "files_skipped_human_edit": len(skipped_human),
         "skipped_human_edit_paths": "|".join(skipped_human),
         "cosmos_dags_emitted": cosmos_emitted,
+        "mappings_reused": mappings_reused,
         "orphaned_files_count": len(orphans),
         "orphaned_files": [p.as_posix() for p in orphans],
         "conversions": conv_rows,
@@ -3920,6 +3974,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_strict_bool_type("--schema-freeze"),
         default="true",
         help="Enforce 1:1 target column parity (true/false)",
+    )
+    p_conv.add_argument(
+        "--reuse-results",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Convert again only mappings whose inputs changed.",
     )
     p_conv.add_argument("--force", action="store_true", help="Overwrite human-edited files")
     p_conv.add_argument(
