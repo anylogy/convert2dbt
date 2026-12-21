@@ -24,6 +24,7 @@ Everything is offline (`uv run --offline --no-sync`); never let uv or pip reach 
 | Regenerate `vendor/SBOM.cdx.json` and `vendor/THIRD_PARTY_LICENSES.md` | `make sbom` |
 | Refresh pinned runtime and lock files in both skills (needs PyPI; never air-gapped) | `make refresh-runtime` (`PKG="urllib3==2.8.1 idna==3.22"` updates only those pins) |
 | Shared copies identical | `make shared`, `make shared-fix FROM=infa` |
+| Pipeline timing benchmark (no dbt) | `make bench SKILL=odi` (`ARGS="--estate 0 --repeat 1"`) |
 | Full gates and suites, only to reproduce a CI failure or when asked | `make check`, `make check-infa`, `make check-odi` |
 
 Logs go to `.logs/<skill>-<step>.log`; a failing step prints its failures and the last 30 lines.

@@ -18,6 +18,7 @@
 #   make bump V=0.2.0              bump SemVer across both skills and rebuild wheels (or PART=minor)
 #   make refresh-runtime           refresh runtime locks in both skills (needs PyPI);
 #                                  PKG="a==1.0 b==2.0" updates only those pins
+#   make bench SKILL=odi           time pipeline stages offline (ARGS="--estate 0 --repeat 1")
 
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
@@ -42,10 +43,11 @@ else rc=$$?; echo "FAILED (rc=$$rc, $$log)"; \
   grep -E '^(FAILED|ERROR)|error:' "$$log" | head -20; echo '--- last 30 lines'; tail -30 "$$log"; exit $$rc; fi
 endef
 
-.PHONY: help quick check check-infa check-odi test lint wheel codes sbom snapshot shared shared-fix version-check bump refresh-runtime
+.PHONY: help quick check check-infa check-odi test lint wheel codes sbom snapshot shared \
+	shared-fix version-check bump refresh-runtime bench
 
 help:
-	@sed -n '1,20p' Makefile
+	@sed -n '1,21p' Makefile
 
 quick:
 	@$(MAKE) --no-print-directory -j2 --output-sync=target shared version-check static-$(infa) static-$(odi)
@@ -122,3 +124,7 @@ bump:
 
 refresh-runtime:
 	@python3 .github/scripts/refresh_runtime.py $(foreach p,$(PKG),'$(subst ','\'',$(p))')
+
+bench:
+	@cd $(SKILLS_DIR)/$($(SKILL)) && $(UV) python \
+		../../../.github/scripts/benchmark_pipeline.py --skill $(SKILL) $(ARGS)
