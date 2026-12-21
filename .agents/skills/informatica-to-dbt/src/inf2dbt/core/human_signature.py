@@ -45,6 +45,7 @@ _SSH_KEYGEN_CANDIDATES = (
 )
 _PRINCIPAL_FORBIDDEN = frozenset("*?,!\"' \t")
 _SSH_TIMEOUT_S = 30.0
+_VERIFIED: dict[tuple[str, str, str, str, bytes], str] = {}
 
 
 class SignatureError(ValueError):
@@ -191,10 +192,36 @@ def verify_signature(
 
     Raises ``SignatureError`` when the signature is missing, malformed, made by a key that is
     not in ``allowed_signers``, made for another namespace, or does not match ``payload``.
+
+    ssh-keygen checks each signature once per process. A verified result is used again only
+    for the same payload, signature, namespace, ssh-keygen and ``allowed_signers`` content.
+    Failures are never kept, and nothing is written to disk.
     """
     sig = (signature or "").strip()
     if not sig.startswith(SIGNATURE_BEGIN):
         raise SignatureError("no SSH signature (expected an 'ssh-keygen -Y sign' .sig file)")
+    signers = _read_allowed_signers(anchor)
+    key = (payload, sig, namespace, str(anchor.ssh_keygen), signers)
+    known = _VERIFIED.get(key)
+    if known is not None:
+        return known
+    principal = _verify_with_ssh_keygen(payload, sig, namespace=namespace, anchor=anchor)
+    # Keep the result only if ssh-keygen read the same allowed_signers as the key names.
+    if _read_allowed_signers(anchor) == signers:
+        _VERIFIED[key] = principal
+    return principal
+
+
+def _read_allowed_signers(anchor: TrustAnchor) -> bytes:
+    try:
+        return anchor.allowed_signers.read_bytes()
+    except OSError as exc:
+        raise SignatureError(f"cannot read '{anchor.allowed_signers}': {exc}") from exc
+
+
+def _verify_with_ssh_keygen(
+    payload: str, sig: str, *, namespace: str, anchor: TrustAnchor
+) -> str:
     with tempfile.TemporaryDirectory(prefix="2dbt-sig-") as tmp:
         sig_path = Path(tmp) / "payload.sig"
         sig_path.write_text(sig + "\n", encoding="utf-8")
