@@ -49,6 +49,7 @@ DAG_DOC_MD = {{ dag_doc_md | py_str }}
     project_config=ProjectConfig(
         dbt_project_path=DBT_PROJECT_PATH,
         manifest_path=_dbt_manifest_slice(DBT_GROUP_ID),
+        install_dbt_deps=False,
 {% if dbt_vars %}
         dbt_vars={{ dbt_vars | py_literal }},
 {% endif %}

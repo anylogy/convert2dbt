@@ -51,9 +51,9 @@ def _dbt_manifest_slice(group_id: str) -> Path:
 
 
 def _shared_staging_built(**_context: object) -> bool:
-    from airflow.models import Variable
+    from airflow.sdk import Variable
 
-    recorded = Variable.get(SHARED_STAGING_VARIABLE, default_var={}, deserialize_json=True)
+    recorded = Variable.get(SHARED_STAGING_VARIABLE, default={}, deserialize_json=True)
     if not isinstance(recorded, dict):
         recorded = {}
     waiting = sorted(v for v, version in _SHARED_STAGING_READS.items() if recorded.get(v) != version)

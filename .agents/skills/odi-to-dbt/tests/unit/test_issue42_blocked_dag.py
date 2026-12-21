@@ -97,12 +97,15 @@ def airflow_stubs(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Registry]:
             setattr(mod, key, value)
         monkeypatch.setitem(sys.modules, name, mod)
 
-    _mod("airflow", DAG=_Dag)
-    _mod("airflow.exceptions", AirflowFailException=AirflowFailError)
-    _mod("airflow.operators")
-    _mod("airflow.operators.python", PythonOperator=_Python)
-    _mod("airflow.sensors")
-    _mod("airflow.sensors.python", PythonSensor=_Sensor)
+    _mod("airflow")
+    _mod("airflow.providers")
+    _mod("airflow.providers.standard")
+    _mod("airflow.sdk", DAG=_Dag)
+    _mod("airflow.sdk.exceptions", AirflowFailException=AirflowFailError)
+    _mod("airflow.providers.standard.operators")
+    _mod("airflow.providers.standard.operators.python", PythonOperator=_Python)
+    _mod("airflow.providers.standard.sensors")
+    _mod("airflow.providers.standard.sensors.python", PythonSensor=_Sensor)
     _mod(
         "cosmos",
         DbtDag=_Group,

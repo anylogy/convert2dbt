@@ -9,18 +9,16 @@ from datetime import datetime
 from pathlib import Path
 {% if dag_kind == "DbtTaskGroup" %}
 
-from airflow import DAG
-{% if has_gates %}
-from airflow.exceptions import AirflowFailException, AirflowSkipException
-{% else %}
-from airflow.exceptions import AirflowFailException
-{% endif %}
-from airflow.operators.python import PythonOperator
+from airflow.providers.standard.operators.python import PythonOperator
 {% if has_shared_reads %}
-from airflow.sensors.python import PythonSensor
+from airflow.providers.standard.sensors.python import PythonSensor
 {% endif %}
 {% if has_gates %}
-from airflow.utils.trigger_rule import TriggerRule
+from airflow.sdk import DAG, TriggerRule
+from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
+{% else %}
+from airflow.sdk import DAG
+from airflow.sdk.exceptions import AirflowFailException
 {% endif %}
 from cosmos import DbtTaskGroup, ExecutionConfig, ExecutionMode, LoadMode, ProfileConfig, ProjectConfig, RenderConfig
 {% else %}
@@ -43,6 +41,7 @@ DAG_DOC_MD = {{ dag_doc_md | py_str }}
 _PROJECT_CONFIG = ProjectConfig(
     dbt_project_path=DBT_PROJECT_PATH,
     manifest_path=_dbt_manifest_slice(DBT_GROUP_ID),
+    install_dbt_deps=False,
 {% if dbt_vars %}
     dbt_vars={{ dbt_vars | py_literal }},
 {% endif %}
@@ -78,14 +77,24 @@ UNHANDLED_KO_STEPS = {{ unhandled_ko_steps_literal }}
 GUARD_TASK_ID = {{ guard_task_id_literal }}
 
 
-def _step_outcome(dag_run: object, step_id: str) -> str:
+def _task_states(context: dict[str, object]) -> dict[str, str | None]:
+    # Airflow 3 tasks cannot query the metadata database: read this run's states via the Task SDK.
+    run_id = context["run_id"]
+    states = context["task_instance"].get_task_states(dag_id=DAG_ID, run_ids=[run_id])
+    task_states = dict(states.get(run_id) or {})
+    if not task_states:
+        raise AirflowFailException(f"Could not read the task states of DAG run {run_id}.")
+    return task_states
+
+
+def _step_outcome(task_states: dict[str, str | None], step_id: str) -> str:
     ref = STEP_TASK_REFS[step_id]
     tasks = ref["tasks"]
     groups = ref["groups"]
     states = [
-        ti.state
-        for ti in dag_run.get_task_instances()
-        if ti.task_id in tasks or any(ti.task_id == g or ti.task_id.startswith(g + ".") for g in groups)
+        state
+        for tid, state in task_states.items()
+        if tid in tasks or any(tid == g or tid.startswith(g + ".") for g in groups)
     ]
     if not states:
         return "NOTRUN"
@@ -97,21 +106,17 @@ def _step_outcome(dag_run: object, step_id: str) -> str:
 
 
 def _evaluate_odi_step_gate(target: str, incoming: list[dict[str, str]], **context: object) -> None:
-    dag_run = context["dag_run"]
-    if any(_step_outcome(dag_run, edge["step_id"]) == edge["branch"] for edge in incoming):
+    task_states = _task_states(context)
+    if any(_step_outcome(task_states, edge["step_id"]) == edge["branch"] for edge in incoming):
         return
     raise AirflowSkipException(f"ODI OkNextStep/KoNextStep conditions into {target} did not fire.")
 
 
 def _enforce_odi_package_status(**context: object) -> None:
-    dag_run = context["dag_run"]
-    if GUARD_TASK_ID is not None:
-        guard_states = [
-            ti.state for ti in dag_run.get_task_instances() if ti.task_id == GUARD_TASK_ID
-        ]
-        if any(state == "failed" for state in guard_states):
-            raise AirflowFailException(f"ODI fail-closed guard {GUARD_TASK_ID} failed.")
-    failed = [sid for sid in UNHANDLED_KO_STEPS if _step_outcome(dag_run, sid) == "KO"]
+    task_states = _task_states(context)
+    if GUARD_TASK_ID is not None and task_states.get(GUARD_TASK_ID) == "failed":
+        raise AirflowFailException(f"ODI fail-closed guard {GUARD_TASK_ID} failed.")
+    failed = [sid for sid in UNHANDLED_KO_STEPS if _step_outcome(task_states, sid) == "KO"]
     if failed:
         raise AirflowFailException(
             f"ODI package failed at step(s) with no KoNextStep handler: {failed}"

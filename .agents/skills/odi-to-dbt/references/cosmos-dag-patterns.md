@@ -4,6 +4,8 @@
 
 - **Execution Mode:** `ExecutionMode.LOCAL` invoking the pre-installed on-premises `dbt-core v1` binary (`DBT_EXECUTABLE_PATH`).
 - **Load Mode:** `LoadMode.DBT_MANIFEST` reading a small per-group manifest slice under `target/dag_manifests/` (zero runtime `dbt ls` parsing or internet access on Airflow schedulers); see "DAG Layout at Estate Scale" below.
+- **No dbt deps at run time:** every `ProjectConfig` sets `install_dbt_deps=False`; the packages come from the deployed `dbt_packages/` (see airgap-deployment.md "Step 7").
+- **Airflow 3 Task SDK:** DAGs target Airflow 3 (the version pinned in `requirements-runtime.in`): operators and sensors come from `airflow.providers.standard`, and `DAG`, `TriggerRule`, `Variable` and the exceptions from `airflow.sdk`. Tasks cannot query the metadata database, so the step gates and the package-status watcher read the states of their own DAG run with `task_instance.get_task_states(...)` and fail when it returns nothing.
 - **Scheduling:** `schedule=None` with `catchup=False`, triggered externally by BMC Control-M (or corporate scheduler) via Airflow REST API / CLI, as the proposal's `trigger` block says.
 - **Concurrency:** `max_active_runs` from `trigger.max_active_runs` (default `1`).
 - **Selection:** each DAG declares in `DBT_MANIFEST_SLICES` the models its dbt group runs (the models and snapshots of the unit's `selectors.yml` selector, without ephemeral models and shared staging views), and the slice holds exactly those nodes and their tests.

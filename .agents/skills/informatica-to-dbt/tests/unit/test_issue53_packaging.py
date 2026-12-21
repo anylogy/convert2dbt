@@ -20,6 +20,7 @@ RUNTIME_IN = SKILL_ROOT / "requirements-runtime.in"
 RUNTIME_LOCK = SKILL_ROOT / "requirements-runtime.lock.txt"
 RUNTIME_PACKAGES = (
     "apache-airflow",
+    "apache-airflow-providers-standard",
     "astronomer-cosmos",
     "dbt-core",
     "dbt-duckdb",
