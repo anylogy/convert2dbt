@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import getpass
-import hashlib
 import importlib
 import importlib.metadata
 import importlib.util
@@ -41,6 +40,11 @@ LLM_REQUIRED_VARS = ("LLM_API_BASE_URL", "LLM_API_KEY", "LLM_ALLOWED_HOSTS", "LL
 SAFE_ORACLE_IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_$#]{0,29}$")
 _SAFE_YAML_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _DENY_TERMS_FILE = "deny-terms.json"
+# LiteLLM error bodies can carry the sha256 of an API key. Any 64-digit hex value counts, except
+# one repeated digit, which the synthetic recording scenarios use as their source hash.
+_KEY_HASH_RE = re.compile(
+    r"(?<![0-9a-f])(?!([0-9a-f])\1{63})[0-9a-f]{64}(?![0-9a-f])", re.IGNORECASE
+)
 VERSION_RE = re.compile(r"\b(\d+)\.(\d+(?:\.\d+)*)\b")
 TELEMETRY_OFF_ENV = {
     "DO_NOT_TRACK": "1",
@@ -178,11 +182,6 @@ def _env_secret_values(ctx: SkillContext, extra: Iterable[str | None] = ()) -> l
         raw = os.environ.get(name, "").strip()
         if raw:
             vals.add(raw)
-    api_key_raw = os.environ.get("LLM_API_KEY", "").strip()
-    if api_key_raw:
-        digest = hashlib.sha256(api_key_raw.encode("utf-8")).hexdigest()
-        vals.add(digest)
-        vals.add(digest.upper())
     base_url = os.environ.get("LLM_API_BASE_URL", "").strip()
     if base_url:
         host = urlparse(base_url).hostname
@@ -206,7 +205,7 @@ def _scrub(ctx: SkillContext, text: str, extra_secrets: Iterable[str | None] = (
     out = text or ""
     for val in _env_secret_values(ctx, extra_secrets):
         out = out.replace(val, "<redacted>")
-    return ctx.redact_secrets(out)
+    return ctx.redact_secrets(_KEY_HASH_RE.sub("<redacted>", out))
 
 
 def _report_paths(work_dir: Path) -> tuple[Path, Path]:
@@ -548,7 +547,6 @@ def scan_cassettes(
     deny_terms: Sequence[str],
 ) -> tuple[list[tuple[Path, int | str, str]], list[tuple[Path, str]]]:
     """Scan cassette files for leaks without printing values or modifying files."""
-    api_key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest().lower() if api_key else None
 
     host_terms: list[tuple[str, re.Pattern[str]]] = []
     parsed_host = urlparse(base_url or "").hostname if base_url else None
@@ -572,8 +570,8 @@ def scan_cassettes(
         if api_key and api_key in value:
             seen_kinds.add("api_key")
         value_low = value.lower()
-        if api_key_hash and api_key_hash in value_low:
-            seen_kinds.add("api_key_hash")
+        if _KEY_HASH_RE.search(value):
+            seen_kinds.add("key_hash")
         for kind, pat in host_terms:
             if pat.search(value):
                 seen_kinds.add(kind)

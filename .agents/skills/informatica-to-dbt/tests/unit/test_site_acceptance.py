@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import shutil
@@ -19,6 +18,7 @@ import yaml
 SKILL_DIR = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = SKILL_DIR / "scripts" / "site_acceptance.py"
 SECRET_KEY = "sk-site-secret-0123456789abcdef"
+KEY_HASH = "0123456789abcdef" * 4
 SECRET_DSN = "exadata-uat.internal.test:2484/DWHUAT"
 SECRET_USER = "recon_ro_user"
 SECRET_PW = "Sup3rS3cr3tPw!"
@@ -466,8 +466,8 @@ def test_gateway_record_clean_prints_model_review_and_refuses_tests_dir(
     ("leak_text", "expected_kind", "deny_terms"),
     [
         (SECRET_KEY, "api_key", ()),
-        (hashlib.sha256(SECRET_KEY.encode("utf-8")).hexdigest(), "api_key_hash", ()),
-        (hashlib.sha256(SECRET_KEY.encode("utf-8")).hexdigest().upper(), "api_key_hash", ()),
+        (KEY_HASH, "key_hash", ()),
+        (KEY_HASH.upper(), "key_hash", ()),
         (GW_HOST, "gateway_host", ()),
         ("other.corp.internal", "parent_domain", ()),
         ("backup.other.internal", "allowed_host", ()),
@@ -534,7 +534,7 @@ def test_gateway_record_failure_scrubs_api_key(
 ) -> None:
     ctx = _ctx()
     _set_env(monkeypatch, ctx)
-    key_hash = hashlib.sha256(SECRET_KEY.encode("utf-8")).hexdigest()
+    key_hash = KEY_HASH
     rec_mod, sc_mod = _fake_gateway_mods(
         ctx, record_error=RuntimeError(f"bad key {SECRET_KEY} hash {key_hash}")
     )
@@ -1431,3 +1431,13 @@ def test_report_exit_codes_and_fail_replaces_pass(tmp_path: Path) -> None:
 
     (work_dir / "report.json").write_text("{not-json", encoding="utf-8")
     assert SA.main(["report", "--work-dir", str(work_dir)], skill_dir=SKILL_DIR) == 1
+
+
+def test_key_hash_scan_ignores_the_synthetic_source_hash(tmp_path: Path) -> None:
+    ctx = SA.load_skill_context(SKILL_DIR)
+    path = tmp_path / "recorded_x.yml"
+    path.write_text(f"a: {'d' * 64}\n", encoding="utf-8")
+    kwargs = {"api_key": "k", "base_url": None, "allowed_hosts": [], "deny_terms": []}
+    assert "key_hash" not in {k for _, _, k in SA.scan_cassettes(ctx, [path], **kwargs)[0]}
+    path.write_text(f"a: {KEY_HASH}\n", encoding="utf-8")
+    assert "key_hash" in {k for _, _, k in SA.scan_cassettes(ctx, [path], **kwargs)[0]}

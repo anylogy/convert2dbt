@@ -183,7 +183,7 @@ Re-running any step overwrites its previous entry in `<work-dir>/report.json` an
 - `preflight` fails: fix checksum mismatches, install the missing runtime wheelhouse, export missing environment variables (without putting values in tickets), or switch from a release archive to the full git bundle checkout.
 - `gateway-record` fails before writing: check `LLM_API_BASE_URL`, `LLM_ALLOWED_HOSTS`, `LLM_CA_BUNDLE`, `LLM_MODEL`, and gateway reachability/auth for the rejected-model scenario.
 - `gateway-record` or `gateway-accept` prints `LEAK: <file>:<line-or-yaml-path>:<kind>`: inspect that line or decoded YAML/JSON path manually.
-  The scan checks raw lines, decoded YAML keys and values (including nested JSON strings), and the SHA-256 hex digest of `LLM_API_KEY` (`api_key_hash`).
+  The scan checks raw lines, decoded YAML keys and values (including nested JSON strings), and any 64-digit hex value, which can be a hashed API key (`key_hash`).
   The kit never auto-redacts cassettes.
   If the gateway echoed sensitive metadata or a prompt, fix the gateway/proxy configuration and record again.
   Do not accept a file with an unresolved finding.
