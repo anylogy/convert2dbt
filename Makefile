@@ -2,7 +2,8 @@
 # Each step writes its full output to $(LOG_DIR)/<skill>-<step>.log and prints only the
 # failures and the last 30 lines when it fails.
 #
-#   make check                     every gate, both skills (run before a commit or push)
+#   make quick                     every gate except the test suites (run before a commit or push)
+#   make check                     every gate and both full suites; pull request CI runs these
 #   make check-infa | check-odi    every gate, one skill
 #   make test SKILL=odi K=lookup   targeted pytest (SKILL=infa|odi; K and T are optional;
 #                                  tests run on all CPUs, PAR= runs them serially)
@@ -39,10 +40,13 @@ else rc=$$?; echo "FAILED (rc=$$rc, $$log)"; \
   grep -E '^(FAILED|ERROR)|error:' "$$log" | head -20; echo '--- last 30 lines'; tail -30 "$$log"; exit $$rc; fi
 endef
 
-.PHONY: help check check-infa check-odi test lint wheel codes sbom snapshot shared shared-fix version-check bump
+.PHONY: help quick check check-infa check-odi test lint wheel codes sbom snapshot shared shared-fix version-check bump
 
 help:
-	@sed -n '1,17p' Makefile
+	@sed -n '1,18p' Makefile
+
+quick:
+	@$(MAKE) --no-print-directory -j2 --output-sync=target shared version-check static-$(infa) static-$(odi)
 
 check: shared version-check check-infa check-odi
 
@@ -51,13 +55,15 @@ check-odi: gates-$(odi)
 
 SUMS_CMD = count=0; rc=0; while IFS= read -r -d '' f; do count=$$((count + 1)); (cd "$$(dirname "$$f")" && sha256sum --strict --quiet -c SHA256SUMS) || rc=1; done < <(find vendor -name SHA256SUMS -print0 | sort -z); test "$$count" -gt 0 && exit "$$rc"
 
-gates-%:
+static-%:
 	$(call run,$*,sums,$(SUMS_CMD))
 	$(call run,$*,wheel,python3 ../../../.github/scripts/check_wheel_matches_source.py --offline .)
 	$(call run,$*,skill-md,$(UV) python ../../../.github/scripts/third_party/skill-creator/quick_validate.py .)
 	$(call run,$*,ruff,$(UV) ruff check src tests scripts)
 	$(call run,$*,codes,$(UV) python scripts/gen_diagnostic_codes.py --check)
 	$(call run,$*,sbom,python3 scripts/gen_sbom.py --check)
+
+gates-%: static-%
 	$(call run,$*,pytest,$(UV) pytest -o addopts= -q -p no:cacheprovider $(PAR))
 
 test:

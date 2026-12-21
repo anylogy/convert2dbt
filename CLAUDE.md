@@ -16,7 +16,8 @@ Everything is offline (`uv run --offline --no-sync`); never let uv or pip reach 
 
 | Task | Command |
 | --- | --- |
-| All CI gates, both skills (before a commit or push) | `make check` |
+| Slim local gates, both skills (before a commit or push) | `make quick` |
+| All gates and both full suites (pull request CI runs these) | `make check` |
 | All gates, one skill | `make check-infa`, `make check-odi` |
 | Targeted tests | `make test SKILL=odi K=lookup` (`T=tests/unit/test_x.py` for a file; `PAR=` runs serially) |
 | Lint | `make lint` |
@@ -24,6 +25,9 @@ Everything is offline (`uv run --offline --no-sync`); never let uv or pip reach 
 | Regenerate `references/diagnostic-codes.md` | `make codes` |
 | Regenerate `vendor/SBOM.cdx.json` and `vendor/THIRD_PARTY_LICENSES.md` | `make sbom` |
 | Shared copies identical | `make shared`, `make shared-fix FROM=infa` |
+
+Keep local checks slim: run `make quick` and targeted tests for the changed files.
+The full suites run in GitHub CI on a pull request that is ready for review; run `make check` locally only to reproduce a CI failure.
 
 Logs go to `.logs/<skill>-<step>.log`; a failing step prints its failures and the last 30 lines.
 For one-off runs inside a skill folder: `uv run --offline --no-sync pytest -q tests/unit/test_x.py`.
