@@ -9,7 +9,7 @@ State the user or migration problem this change solves.
 
 ## Verification
 
-- [ ] `make check` passed locally (offline)
+- [ ] `make quick` and targeted tests passed locally (offline)
 - [ ] `make wheel` run if any file under `src/` changed
 - [ ] `make shared` passed if any shared file changed
 - [ ] `make version-check` passed

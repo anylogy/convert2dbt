@@ -135,14 +135,15 @@ Read the full deployment guides in [informatica-to-dbt air-gap deployment](.agen
 
 ## Development and versioning
 
-Run every local CI gate offline from the repository root with [Makefile](Makefile).
+Run the fast local checks offline from the repository root with [Makefile](Makefile); pull request CI runs the full suites.
 
 ```bash
-make check
+make quick
 ```
 
 | Command | Purpose |
 | :--- | :--- |
+| `make quick` | Run the fast offline checks for both skills, without the test suites |
 | `make check` | Run all offline checks and test suites for both skills |
 | `make test SKILL=odi K=lookup` | Run targeted pytest cases for one skill |
 | `make lint` | Run `ruff` on both skills |

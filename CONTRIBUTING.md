@@ -17,10 +17,10 @@ You grant Anylogy a perpetual, worldwide, irrevocable license to distribute your
 (cd .agents/skills/odi-to-dbt && uv sync --locked)
 ```
 
-3. Run all offline verification gates from the repository root.
+3. Run the fast offline checks from the repository root; pull request CI runs the full suites.
 
 ```bash
-make check
+make quick
 ```
 
 ## Rules for changes
@@ -43,5 +43,5 @@ Bump versions with `make bump V=0.2.0` or `make bump PART=minor`, then run `make
 
 1. Create a topic branch from `main`.
 2. Open a draft pull request while work is in progress.
-3. Run `make check` locally and mark the pull request ready for review when all gates pass.
+3. Run `make quick` and targeted tests locally, then mark the pull request ready for review; CI runs the full suites.
 4. Keep the branch up to date with `main` so `ci-gate` validates the current merge state.

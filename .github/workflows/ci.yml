@@ -239,7 +239,7 @@ jobs:
           scripts/check_airgap_ready.sh "$airgap_venv/bin"
 
       - name: pytest
-        run: uv run --offline --no-sync pytest -o addopts= -q -p no:cacheprovider
+        run: uv run --offline --no-sync pytest -o addopts= -q -p no:cacheprovider -n auto --dist loadfile
 
   airflow-dagbag:
     name: ${{ matrix.skill }} (Airflow DagBag)

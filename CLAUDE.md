@@ -17,6 +17,7 @@ Everything is offline (`uv run --offline --no-sync`); never let uv or pip reach 
 | Task | Command |
 | --- | --- |
 | Targeted tests (the default while developing) | `make test SKILL=odi K=lookup` (`T=tests/unit/test_x.py` for a file; `PAR=` runs serially) |
+| Fast gates without the test suites, both skills (before a commit or push) | `make quick` |
 | Lint | `make lint` |
 | Rebuild the vendored wheel, `SHA256SUMS`, and SBOM after a `src/` change | `make wheel` |
 | Regenerate `references/diagnostic-codes.md` | `make codes` |
@@ -32,7 +33,7 @@ For one-off runs inside a skill folder: `uv run --offline --no-sync pytest -q te
 The full suites run in GitHub-hosted CI on a pull request to `main`, not on the developer machine.
 This project rule replaces any general instruction to run the full gates before a commit or push.
 
-- Before a commit or push, run only `make lint`, `make shared`, and targeted tests for the changed files.
+- Before a commit or push, run only `make quick` and targeted tests for the changed files.
   After a `src/`, `vendor/` or `DIAGNOSTIC_CATALOG` change, also run the matching `make wheel`, `make sbom` or `make codes`.
 - Do not run `make check` or a whole suite locally, except to reproduce a CI failure or when the user asks.
 - Mark the pull request ready to run the full suites, and merge only when `ci-gate` passes.
