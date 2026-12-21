@@ -223,7 +223,10 @@ def apply_bump(target_spec: str, *, dry_run: bool, rebuild_wheel: bool) -> int:
             for problem in problems:
                 print(f"error: {problem}", file=sys.stderr)
             return 1
-        print(f"Next steps: make check && git tag -a v{new_version} -m 'Release v{new_version}'")
+        print(
+            f"Next steps: merge v{new_version} to main, "
+            "then run the Release workflow (gh workflow run release.yml --ref main)"
+        )
     return 0
 
 

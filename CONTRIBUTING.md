@@ -34,10 +34,30 @@ make quick
 - Never weaken fail-closed behavior.
   Ambiguous logic must emit an `ERROR` diagnostic and a `TODO` placeholder rather than guess.
 
-## Version bumps
+## Airflow tests
+
+The end-to-end Airflow DAG run tests (`tests/integration/test_airflow_dag_run.py`) are optional and off by default in pull request CI.
+Run them on demand from the CLI or the GitHub Actions tab:
+
+```bash
+gh workflow run airflow-tests.yml --ref <branch>
+```
+
+From the Actions tab, open **Airflow tests**, select **Run workflow**, choose the branch, and start the run.
+
+## Version bumps and releases
 
 This repository follows Semantic Versioning 2.0.0 with `VERSION` as the single source of truth.
-Bump versions with `make bump V=0.2.0` or `make bump PART=minor`, then run `make check` before tagging a release.
+Bump versions with `make bump V=0.2.0` or `make bump PART=minor`, open a pull request, and merge to `main`.
+Do not tag releases by hand.
+Every release goes through the **Release** workflow (`.github/workflows/release.yml`), which runs only on `main`:
+
+```bash
+gh workflow run release.yml --ref main
+```
+
+From the Actions tab, open **Release**, select **Run workflow** on `main`, and start the run.
+It checks `VERSION` and rejects an existing `v<VERSION>` tag or release, runs the **Airflow tests** workflow, and creates a draft GitHub release for the tested commit SHA for a person to publish.
 
 ## Pull request workflow
 

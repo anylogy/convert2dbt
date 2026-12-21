@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    name: check version and release tag
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check version consistency and read VERSION
+        id: version
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/bump_version.py --check
+          version="$(tr -d '[:space:]' < VERSION)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Fail if tag or release already exists
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if git show-ref --tags --verify --quiet "refs/tags/${tag}"; then
+            echo "error: tag ${tag} already exists" >&2
+            exit 1
+          fi
+          existing="$(gh release list --repo "$GH_REPO" --limit 1000 --json tagName --jq '.[].tagName')"
+          if printf '%s\n' "$existing" | grep -Fxq "$tag"; then
+            echo "error: release ${tag} already exists" >&2
+            exit 1
+          fi
+
+  airflow-tests:
+    name: Airflow tests
+    needs: check
+    uses: ./.github/workflows/airflow-tests.yml
+    permissions:
+      contents: read
+
+  release:
+    name: create draft release
+    needs: [check, airflow-tests]
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Create draft GitHub release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          gh release create "$tag" \
+            --repo "$GH_REPO" \
+            --draft \
+            --target "$TARGET_SHA" \
+            --generate-notes

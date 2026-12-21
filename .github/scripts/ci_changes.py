@@ -54,8 +54,8 @@ _DAG_ONLY = re.compile(
     r"|src/(?:inf2dbt|odi2dbt)/(?:convert/cosmos_emitter\.py|core/dag_manifests\.py"
     r"|validate/dag_gate\.py)$"
     r"|tests/integration/(?:dagbag_probe\.py|dag_scale_estate\.py"
-    r"|test_airflow_dagbag_[^/]+\.py|test_issue90_shared_table_dags\.py"
-    r"|test_shared_staging_runtime\.py)$"
+    r"|test_airflow_dag_run\.py|test_airflow_dagbag_[^/]+\.py"
+    r"|test_issue90_shared_table_dags\.py|test_shared_staging_runtime\.py)$"
     r")"
 )
 _ORACLE_ONLY = re.compile(
@@ -150,6 +150,10 @@ _CASES: list[tuple[list[str], CiTargets]] = [
     (
         [".agents/skills/informatica-to-dbt/tests/integration/test_airflow_dagbag_scale.py"],
         CiTargets(["informatica-to-dbt"], ["informatica-to-dbt"], []),
+    ),
+    (
+        [".agents/skills/odi-to-dbt/tests/integration/test_airflow_dag_run.py"],
+        CiTargets(["odi-to-dbt"], ["odi-to-dbt"], []),
     ),
     (
         [

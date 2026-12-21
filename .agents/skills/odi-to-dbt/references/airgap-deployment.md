@@ -363,6 +363,7 @@ The views to build lose their recorded version before `dbt run` starts, so their
 
 The `airflow-dagbag` CI job runs this sequence with non-default paths and imports the DAGs with Airflow `DagBag` (`tests/integration/test_airflow_dagbag_import.py`).
 It also checks the parse time per DAG file of a 500-mapping estate against a budget (`tests/integration/test_airflow_dagbag_scale.py`).
+The on-demand `airflow-tests` workflow runs one generated DAG end to end with `airflow dags test` against DuckDB (`tests/integration/test_airflow_dag_run.py`, gated by `RUN_AIRFLOW_DAG_TESTS=1`), and the `release` workflow requires it before creating a draft release.
 
 ## Recording Gateway Replies for the Tests (maintainers, inside the air gap)
 
