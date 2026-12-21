@@ -16,6 +16,8 @@
 #   make shared-fix FROM=odi       copy the shared files from one skill to the other
 #   make version-check             verify VERSION, pyproject.toml, __init__.py, uv.lock, and wheels match
 #   make bump V=0.2.0              bump SemVer across both skills and rebuild wheels (or PART=minor)
+#   make refresh-runtime           refresh runtime locks in both skills (needs PyPI);
+#                                  PKG="a==1.0 b==2.0" updates only those pins
 
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
@@ -40,10 +42,10 @@ else rc=$$?; echo "FAILED (rc=$$rc, $$log)"; \
   grep -E '^(FAILED|ERROR)|error:' "$$log" | head -20; echo '--- last 30 lines'; tail -30 "$$log"; exit $$rc; fi
 endef
 
-.PHONY: help quick check check-infa check-odi test lint wheel codes sbom snapshot shared shared-fix version-check bump
+.PHONY: help quick check check-infa check-odi test lint wheel codes sbom snapshot shared shared-fix version-check bump refresh-runtime
 
 help:
-	@sed -n '1,18p' Makefile
+	@sed -n '1,20p' Makefile
 
 quick:
 	@$(MAKE) --no-print-directory -j2 --output-sync=target shared version-check static-$(infa) static-$(odi)
@@ -117,3 +119,6 @@ version-check:
 
 bump:
 	@python3 .github/scripts/bump_version.py $(if $(V),$(V),$(PART))
+
+refresh-runtime:
+	@python3 .github/scripts/refresh_runtime.py $(foreach p,$(PKG),'$(subst ','\'',$(p))')
