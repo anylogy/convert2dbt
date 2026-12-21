@@ -39,6 +39,7 @@ from inf2dbt.models.diagnostics import (
 from inf2dbt.models.ir import ComplexityAssessment, MappingIR
 from inf2dbt.models.proposal import HierarchyProposal
 from inf2dbt.validate.jinja_allowlist import defined_macro_names, find_forbidden_constructs
+from inf2dbt.validate.static_validator import validate_emitted_files
 
 
 def _resolve_prompts_dir() -> Path:
@@ -684,8 +685,6 @@ class HybridLlmEngine:
         def _evaluate(
             files_to_check: list[EmittedFile],
         ) -> tuple[Any, list[ConversionDiagnostic], list[ConversionDiagnostic]]:
-            from inf2dbt.validate.static_validator import validate_emitted_files
-
             val = validate_emitted_files(
                 files_to_check,
                 target_dialect=target_dialect,
@@ -875,8 +874,6 @@ class HybridLlmEngine:
         for ef in fixed_files:
             emitted_by_path[ef.relative_path] = ef
         updated_files = list(emitted_by_path.values())
-        from inf2dbt.validate.static_validator import validate_emitted_files
-
         val = validate_emitted_files(
             updated_files,
             target_dialect=target_dialect,
