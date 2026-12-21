@@ -29,6 +29,7 @@ SHARED = (
     "src/{pkg}/core/escaping.py",
     "src/{pkg}/core/parallel.py",
     "src/{pkg}/core/redaction.py",
+    "src/{pkg}/core/result_store.py",
     "src/{pkg}/validate/jinja_allowlist.py",
     "scripts/gen_sbom.py",
     "scripts/lock_runtime_requirements.sh",
