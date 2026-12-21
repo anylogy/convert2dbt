@@ -16,21 +16,27 @@ Everything is offline (`uv run --offline --no-sync`); never let uv or pip reach 
 
 | Task | Command |
 | --- | --- |
-| Slim local gates, both skills (before a commit or push) | `make quick` |
-| All gates and both full suites (pull request CI runs these) | `make check` |
-| All gates, one skill | `make check-infa`, `make check-odi` |
-| Targeted tests | `make test SKILL=odi K=lookup` (`T=tests/unit/test_x.py` for a file; `PAR=` runs serially) |
+| Targeted tests (the default while developing) | `make test SKILL=odi K=lookup` (`T=tests/unit/test_x.py` for a file; `PAR=` runs serially) |
+| Fast gates without the test suites, both skills (before a commit or push) | `make quick` |
 | Lint | `make lint` |
 | Rebuild the vendored wheel, `SHA256SUMS`, and SBOM after a `src/` change | `make wheel` |
 | Regenerate `references/diagnostic-codes.md` | `make codes` |
 | Regenerate `vendor/SBOM.cdx.json` and `vendor/THIRD_PARTY_LICENSES.md` | `make sbom` |
 | Shared copies identical | `make shared`, `make shared-fix FROM=infa` |
-
-Keep local checks slim: run `make quick` and targeted tests for the changed files.
-The full suites run in GitHub CI on a pull request that is ready for review; run `make check` locally only to reproduce a CI failure.
+| Full gates and suites, only to reproduce a CI failure or when asked | `make check`, `make check-infa`, `make check-odi` |
 
 Logs go to `.logs/<skill>-<step>.log`; a failing step prints its failures and the last 30 lines.
 For one-off runs inside a skill folder: `uv run --offline --no-sync pytest -q tests/unit/test_x.py`.
+
+## Test policy
+
+The full suites run in GitHub-hosted CI on a pull request to `main`, not on the developer machine.
+This project rule replaces any general instruction to run the full gates before a commit or push.
+
+- Before a commit or push, run only `make quick` and targeted tests for the changed files.
+  After a `src/`, `vendor/` or `DIAGNOSTIC_CATALOG` change, also run the matching `make wheel`, `make sbom` or `make codes`.
+- Do not run `make check` or a whole suite locally, except to reproduce a CI failure or when the user asks.
+- Mark the pull request ready to run the full suites, and merge only when `ci-gate` passes.
 
 ## Layout
 

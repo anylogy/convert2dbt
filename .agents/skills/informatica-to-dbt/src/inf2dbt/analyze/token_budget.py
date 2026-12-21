@@ -12,7 +12,7 @@ from typing import Any
 
 from inf2dbt.analyze.graph import MappingGraph
 from inf2dbt.core.redaction import LiteralRedactor as SharedLiteralRedactor
-from inf2dbt.core.redaction import scrub_secrets, unmasked_literal_counts
+from inf2dbt.core.redaction import redact_secrets, unmasked_literal_counts
 from inf2dbt.models.diagnostics import ConversionDiagnostic
 from inf2dbt.models.ir import MappingIR, NodeIR
 
@@ -78,7 +78,7 @@ def detect_sensitive_literal_counts(text: str) -> dict[str, int]:
 
 def scrub_pii_for_diagnostics(text: str) -> str:
     """Replace credential and PII shapes in diagnostic or error text irreversibly."""
-    return scrub_secrets(text)
+    return redact_secrets(text)
 
 
 class LiteralRedactor(SharedLiteralRedactor):

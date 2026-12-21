@@ -32,7 +32,7 @@ from inf2dbt.convert.dialects import (
     target_write_dialect,
 )
 from inf2dbt.core import escaping
-from inf2dbt.core.redaction import scrub_secrets
+from inf2dbt.core.redaction import redact_secrets
 from inf2dbt.models.diagnostics import ConversionDiagnostic
 
 _DIALECT_ALIASES: dict[str, str] = {
@@ -720,7 +720,7 @@ def _mask_template_tokens(
                     _flush_code()
                     lkp_counter += 1
                     raw_call = text[i : close_idx + 1]
-                    safe_call = escaping.sql_comment(scrub_secrets(raw_call))
+                    safe_call = escaping.sql_comment(redact_secrets(raw_call))
                     token = f"__infa_unconn_lkp_{lkp_counter}__"
                     sentinels[token] = f"NULL /* {TODO_MARKER}: hoist {safe_call} */"
                     if diagnostics is not None:
@@ -3332,7 +3332,7 @@ def translate_expression(
                 message=strip_ansi(f"{reason} Informatica expression '{raw[:120]}': {exc}"),
             )
         )
-        safe_comment = escaping.sql_comment(escaping.one_line(scrub_secrets(raw))[:120])
+        safe_comment = escaping.sql_comment(escaping.one_line(redact_secrets(raw))[:120])
         placeholder_type = "VARCHAR2(4000)" if dialect == "oracle" else "VARCHAR"
         return TranslationResult(
             sql=f"CAST(NULL AS {placeholder_type}) /* {TODO_MARKER}: {code} {safe_comment} */",
@@ -3395,7 +3395,7 @@ def transpile_sql_override(
                 ),
             )
         )
-        safe_comment = escaping.sql_comment(escaping.one_line(scrub_secrets(raw))[:140])
+        safe_comment = escaping.sql_comment(escaping.one_line(redact_secrets(raw))[:140])
         return TranslationResult(
             sql=(
                 "SELECT NULL AS _todo_sql_override "

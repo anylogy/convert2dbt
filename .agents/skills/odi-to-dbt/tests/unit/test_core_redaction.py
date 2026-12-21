@@ -138,10 +138,28 @@ def test_scrubbing_keeps_keywords_users_and_hosts() -> None:
         "ALTER USER etl IDENTIFIED BY Sup3rS3cretPw1; conn etl/Tiger123Secret@//db.corp.test:1521/s"
         " mail alice.smith@example.com https://svc:UrlPw1@gw.corp.internal/v1"
     )
-    out = redaction.scrub_secrets(raw)
+    out = redaction.redact_secrets(raw)
     for secret in ("Sup3rS3cretPw1", "Tiger123Secret", "alice.smith@example.com", "UrlPw1"):
         assert secret not in out
     for kept in ("ALTER USER etl IDENTIFIED BY <redacted>", "etl/<credentials-removed>@//db"):
         assert kept in out
     assert "<redacted:email>" in out and "gw.corp.internal" in out
-    assert redaction.scrub_secrets(out) == out
+    assert redaction.redact_secrets(out) == out
+
+
+@pytest.mark.parametrize(
+    "mask", ["YYYY-MM-DD HH24:MI:SS", "yyyymmdd", "SYYYYMMDD", "YYYYY", "RRRRMON", "SSSSS", "FF6"]
+)
+def test_date_format_masks_are_harmless(mask: str) -> None:
+    assert redaction._is_format_mask(mask)
+
+
+@pytest.mark.parametrize("text", ["", "Y", "SECRET", "YYYY!", "HH3", "YYYY\u00df"])
+def test_other_text_is_not_a_format_mask(text: str) -> None:
+    assert not redaction._is_format_mask(text)
+
+
+@pytest.mark.parametrize("unit", ["Y", "R", "S", "D"])
+def test_format_mask_check_does_not_backtrack(unit: str) -> None:
+    """The former regex needed exponential time here and hung on about 60 characters."""
+    assert not redaction._is_format_mask(unit * 20_000 + "!")
