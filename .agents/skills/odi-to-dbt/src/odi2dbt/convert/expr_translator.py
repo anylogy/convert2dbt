@@ -579,7 +579,7 @@ def _oracle_semantics(tree: exp.Expression, target: str) -> tuple[exp.Expression
                 )
         return _rewrite(node)
 
-    return _post_order(tree), problems
+    return _post_order(tree.copy()), problems
 
 
 _NLS_DATE_TOKENS = re.compile(r"DAY|DY|MON|AM|PM|A\.M\.|P\.M\.|RM|DL|DS|TS|TZR|TZD|(?<!D)D(?!D)")
@@ -818,10 +818,10 @@ def translate_odi_expression(
                 f"that must be ported) in '{raw_expr}'.",
             )
     try:
+        # The default copy also resets parent links, which the boolean rules read.
         transpiled = tree.sql(
             dialect=target_write_dialect(tgt_d),
             unsupported_level=ErrorLevel.RAISE,
-            copy=False,
         )
     except UnsupportedError as exc:
         return _block("ODI-PRS-002", f"{tgt_d} cannot express '{raw_expr}' exactly: {exc}")

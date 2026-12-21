@@ -27,7 +27,7 @@ This manifest is generated from verified `SHA256SUMS`, wheel `METADATA`, and ven
 | `httpcore2` | `2.18.0` | `BSD-3-Clause` | `httpcore2-2.18.0-py3-none-any.whl` | `6e41b9eb2ab5ec4a295cdb5aafe829bc927870fea18c08b68a59e38401727486` |
 | `httpx2` | `2.18.0` | `BSD-3-Clause` | `httpx2-2.18.0-py3-none-any.whl` | `38208e71fc37da11d103abdcfa47811d3c18eb0f4d1bcab87c7734fc8857e9bf` |
 | `idna` | `3.21` | `BSD-3-Clause` | `idna-3.21-py3-none-any.whl` | `387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7` |
-| `inf2dbt` | `0.1.0` | `LicenseRef-Anylogy-FSL-1.1-ALv2-Personal` | `inf2dbt-0.1.0-py3-none-any.whl` | `48dbfcedd28eccfff4f80d0a3175634fac2c7f0f5e138a26766806bf8ac7e6e7` |
+| `inf2dbt` | `0.1.0` | `LicenseRef-Anylogy-FSL-1.1-ALv2-Personal` | `inf2dbt-0.1.0-py3-none-any.whl` | `512837448eec0a7a3dcd72dec7276c9d402b725ecbaa5d2ab787ebe7503fd949` |
 | `Jinja2` | `3.1.6` | `BSD-3-Clause` | `jinja2-3.1.6-py3-none-any.whl` | `85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67` |
 | `jiter` | `0.19.0` | `MIT` | `jiter-0.19.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` | `0956b5f58b804221dfb929c120e6d4032138fed20c1cc0ef683a2d1326255e46` |
 | `lxml` | `6.2.1` | `BSD-3-Clause` | `lxml-6.2.1-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl` | `0871dd64bfd2e230a8ed6d05edcd94add024f8449f973a19dfec53708917ffc8` |

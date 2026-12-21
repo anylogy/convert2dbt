@@ -3210,7 +3210,7 @@ def _lower_infa_tree(
             string_vars=string_vars,
         )
 
-    return _walk(tree)
+    return _walk(tree.copy())
 
 
 def _check_no_informatica_functions(node: exp.Expression) -> None:
@@ -3312,11 +3312,11 @@ def translate_expression(
             string_vars=string_var_names,
         )
         _check_no_informatica_functions(transformed)
+        # The default copy also resets parent links, which the boolean rules read.
         rendered = transformed.sql(
             dialect=target_write_dialect(dialect),
             comments=False,
             unsupported_level=ErrorLevel.RAISE,
-            copy=False,
         )
     except (ParseError, TokenError, UnsupportedError, _ExpressionTranslationError) as exc:
         reason = (
