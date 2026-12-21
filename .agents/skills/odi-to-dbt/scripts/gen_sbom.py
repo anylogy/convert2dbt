@@ -4,8 +4,13 @@
 Shared across informatica-to-dbt and odi-to-dbt: keep the copies in step.
 Uses Python stdlib only so it runs offline inside air-gapped environments.
 
-Usage: python3 scripts/gen_sbom.py [--check]
+Usage:
+  python3 scripts/gen_sbom.py [--check]
+  python3 scripts/gen_sbom.py --runtime --out-dir DIR
+
 --check exits 1 when vendor/SBOM.cdx.json or vendor/THIRD_PARTY_LICENSES.md is missing or stale.
+--runtime reads vendor/wheels/runtime/ and writes <skill>-runtime-SBOM.cdx.json and
+<skill>-runtime-THIRD_PARTY_LICENSES.md into DIR.
 """
 
 from __future__ import annotations
@@ -28,6 +33,132 @@ LICENSES_PATH = VENDOR_DIR / "THIRD_PARTY_LICENSES.md"
 
 _SPDX_OPERATORS_RE = re.compile(r"\b(?:AND|OR|WITH)\b")
 _SPDX_SIMPLE_RE = re.compile(r"^[A-Za-z0-9.+-]+(?:\s+(?:AND|OR|WITH)\s+[A-Za-z0-9.+-]+)*$")
+_SPDX_LICENSEREF_RE = re.compile(
+    r"^(?:DocumentRef-[A-Za-z0-9.+-]+:)?LicenseRef-[A-Za-z0-9.+-]+$"
+)
+_SPDX_TOKEN_RE = re.compile(r"\(|\)|[^\s()]+")
+_KNOWN_SPDX_IDS = frozenset(
+    {
+        "0BSD",
+        "AFL-2.1",
+        "AFL-3.0",
+        "AGPL-3.0-only",
+        "AGPL-3.0-or-later",
+        "Apache-1.0",
+        "Apache-1.1",
+        "Apache-2.0",
+        "Artistic-2.0",
+        "Beerware",
+        "BlueOak-1.0.0",
+        "BSD-1-Clause",
+        "BSD-2-Clause",
+        "BSD-2-Clause-Patent",
+        "BSD-2-Clause-Views",
+        "BSD-3-Clause",
+        "BSD-3-Clause-Attribution",
+        "BSD-3-Clause-Clear",
+        "BSD-4-Clause",
+        "BSD-Source-Code",
+        "BSL-1.0",
+        "bzip2-1.0.6",
+        "CC-BY-3.0",
+        "CC-BY-4.0",
+        "CC0-1.0",
+        "CDDL-1.0",
+        "CDLA-Permissive-2.0",
+        "CDLA-Sharing-1.0",
+        "CNRI-Python",
+        "CPAL-1.0",
+        "CPL-1.0",
+        "Curl",
+        "EPL-1.0",
+        "EPL-2.0",
+        "EUPL-1.2",
+        "Fair",
+        "GPL-2.0+",
+        "GPL-2.0-only",
+        "GPL-2.0-or-later",
+        "GPL-3.0+",
+        "GPL-3.0-only",
+        "GPL-3.0-or-later",
+        "Historical",
+        "HPND",
+        "HPND-sell-variant",
+        "IJG",
+        "IPL-1.0",
+        "ISC",
+        "JSON",
+        "LGPL-2.0-only",
+        "LGPL-2.0-or-later",
+        "LGPL-2.1+",
+        "LGPL-2.1-only",
+        "LGPL-2.1-or-later",
+        "LGPL-3.0+",
+        "LGPL-3.0-only",
+        "LGPL-3.0-or-later",
+        "libpng-2.0",
+        "MirOS",
+        "MIT",
+        "MIT-0",
+        "MIT-Advertising",
+        "MIT-CMU",
+        "MIT-Modern-Variant",
+        "MPL-1.1",
+        "MPL-2.0",
+        "MS-PL",
+        "MS-RL",
+        "NCSA",
+        "NTP",
+        "ODbL-1.0",
+        "OFL-1.1",
+        "OpenSSL",
+        "OSL-3.0",
+        "PDDL-1.0",
+        "PHP-3.01",
+        "PostgreSQL",
+        "PSF-2.0",
+        "Python-2.0",
+        "Python-2.0.1",
+        "QPL-1.0",
+        "Ruby",
+        "SAX-PD",
+        "Sleepycat",
+        "SMLNJ",
+        "TCL",
+        "TIFF",
+        "Unicode-3.0",
+        "Unicode-DFS-2016",
+        "Unlicense",
+        "UPL-1.0",
+        "Vim",
+        "W3C",
+        "WTFPL",
+        "X11",
+        "Xnet",
+        "Zlib",
+        "ZPL-2.1",
+    }
+)
+_KNOWN_SPDX_EXCEPTIONS = frozenset(
+    {
+        "Autoconf-exception-2.0",
+        "Autoconf-exception-3.0",
+        "Bison-exception-2.2",
+        "Classpath-exception-2.0",
+        "Font-exception-2.0",
+        "Freetype-exception-2.0",
+        "GCC-exception-3.1",
+        "Libtool-exception",
+        "LLVM-exception",
+        "OpenSSL-exception",
+        "Qt-GPL-exception-1.0",
+        "Qt-LGPL-exception-1.1",
+        "Swift-exception",
+        "Universal-FOSS-exception-1.0",
+        "WxWindows-exception-3.1",
+    }
+)
+_UNKNOWN_MARKERS = frozenset({"", "UNKNOWN", "NONE", "N/A"})
 _DBT_VERSION_RE = re.compile(r"""^\s*version\s*:\s*['"]?([^'"#\s]+)['"]?""", re.MULTILINE)
 
 
@@ -36,11 +167,12 @@ class ComponentEntry:
     group: str
     name: str
     version: str
-    license_spdx: str
+    license_spdx: str | None
     sha256: str
     purl: str
     artifact: str
     scope: str
+    license_is_spdx: bool = True
     file_count: int | None = None
 
     @property
@@ -87,15 +219,64 @@ def _license_from_text(text: str) -> str | None:
     return None
 
 
-def _resolve_wheel_license(zf: zipfile.ZipFile, msg: email.message.Message) -> str:
+def _is_spdx_license_id(token: str) -> bool:
+    return token in _KNOWN_SPDX_IDS or bool(_SPDX_LICENSEREF_RE.fullmatch(token))
+
+
+def _is_spdx_expression(value: str) -> bool:
+    tokens = _SPDX_TOKEN_RE.findall(value)
+    if not tokens:
+        return False
+    expect_operand = True
+    expect_exception = False
+    depth = 0
+    for tok in tokens:
+        if expect_exception:
+            if tok in _KNOWN_SPDX_EXCEPTIONS or _SPDX_LICENSEREF_RE.fullmatch(tok):
+                expect_exception = False
+                expect_operand = False
+                continue
+            return False
+        if expect_operand:
+            if tok == "(":
+                depth += 1
+            elif _is_spdx_license_id(tok):
+                expect_operand = False
+            else:
+                return False
+        else:
+            if tok == ")":
+                depth -= 1
+                if depth < 0:
+                    return False
+            elif tok in ("AND", "OR"):
+                expect_operand = True
+            elif tok == "WITH":
+                expect_exception = True
+            else:
+                return False
+    return depth == 0 and not expect_operand and not expect_exception
+
+
+def _resolve_wheel_license(
+    zf: zipfile.ZipFile,
+    msg: email.message.Message,
+    *,
+    allow_unknown: bool = False,
+) -> tuple[str | None, bool]:
     expr = (msg.get("License-Expression") or "").strip()
-    if expr and expr.upper() != "UNKNOWN":
-        return expr
+    if expr and expr.upper() not in _UNKNOWN_MARKERS:
+        if not allow_unknown:
+            return expr, True
+        return expr, _is_spdx_expression(expr)
 
     lic_header = (msg.get("License") or "").strip()
-    if lic_header and "\n" not in lic_header and _SPDX_SIMPLE_RE.fullmatch(lic_header):
-        if lic_header.upper() != "UNKNOWN":
-            return lic_header
+    if lic_header and "\n" not in lic_header:
+        if allow_unknown:
+            if lic_header.upper() not in _UNKNOWN_MARKERS and _is_spdx_expression(lic_header):
+                return lic_header, True
+        elif _SPDX_SIMPLE_RE.fullmatch(lic_header) and lic_header.upper() != "UNKNOWN":
+            return lic_header, True
 
     # Inspect embedded license files inside .dist-info before falling back to broad classifiers
     # (for example Jinja2 declares only the broad "BSD License" classifier while its LICENSE.txt
@@ -108,12 +289,12 @@ def _resolve_wheel_license(zf: zipfile.ZipFile, msg: email.message.Message) -> s
     for name in lic_files:
         detected = _license_from_text(zf.read(name).decode("utf-8", errors="replace"))
         if detected:
-            return detected
+            return detected, True
 
     if lic_header:
         detected = _license_from_text(lic_header)
         if detected:
-            return detected
+            return detected, True
 
     classifiers = [
         c.strip() for c in (msg.get_all("Classifier") or []) if c.startswith("License ::")
@@ -124,15 +305,32 @@ def _resolve_wheel_license(zf: zipfile.ZipFile, msg: email.message.Message) -> s
             found.append("MIT")
         elif "Apache Software License" in cl:
             found.append("Apache-2.0")
-        elif "BSD License" in cl:
+        elif "BSD License" in cl and not allow_unknown:
             found.append("BSD-3-Clause")
         elif "Python Software Foundation License" in cl:
             found.append("PSF-2.0")
     unique = list(dict.fromkeys(found))
     if len(unique) == 1:
-        return unique[0]
+        return unique[0], True
     if len(unique) > 1:
-        return " OR ".join(unique)
+        # Several classifiers do not say whether the licenses are alternatives or all apply.
+        if allow_unknown:
+            return " / ".join(unique), False
+        return " OR ".join(unique), True
+
+    if allow_unknown:
+        if (
+            lic_header
+            and "\n" not in lic_header
+            and "\r" not in lic_header
+            and len(lic_header) <= 120
+            and lic_header.upper() not in _UNKNOWN_MARKERS
+        ):
+            return lic_header, False
+        bsd_classifier = any("BSD License" in cl for cl in classifiers)
+        if bsd_classifier:
+            return "BSD License", False
+        return None, False
 
     pkg_name = msg.get("Name", "<unknown>")
     raise ValueError(f"Could not determine SPDX license for wheel '{pkg_name}'")
@@ -142,9 +340,20 @@ def _normalize_pypi_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _collect_wheel_dir(wheel_dir: Path, *, group: str, scope: str) -> list[ComponentEntry]:
+def _collect_wheel_dir(
+    wheel_dir: Path,
+    *,
+    group: str,
+    scope: str,
+    required: bool = False,
+    allow_unknown_license: bool = False,
+) -> list[ComponentEntry]:
+    if required and not wheel_dir.is_dir():
+        raise ValueError(f"{wheel_dir}: directory does not exist")
     sums_path = wheel_dir / "SHA256SUMS"
     if not sums_path.is_file():
+        if required:
+            raise ValueError(f"{wheel_dir}: missing SHA256SUMS")
         return []
     sums = _parse_sha256sums(sums_path)
     actual_wheels = {p.name for p in wheel_dir.glob("*.whl")}
@@ -152,6 +361,8 @@ def _collect_wheel_dir(wheel_dir: Path, *, group: str, scope: str) -> list[Compo
     unlisted = sorted(actual_wheels - listed_wheels)
     if unlisted:
         raise ValueError(f"{wheel_dir}: wheel(s) missing from SHA256SUMS: {unlisted}")
+    if required and not listed_wheels:
+        raise ValueError(f"{wheel_dir}: no wheels listed in SHA256SUMS")
 
     components: list[ComponentEntry] = []
     for fname in sorted(listed_wheels):
@@ -170,12 +381,12 @@ def _collect_wheel_dir(wheel_dir: Path, *, group: str, scope: str) -> list[Compo
             )
             if meta_name is None:
                 raise ValueError(f"{whl_path}: missing .dist-info/METADATA")
-            msg = email.message_from_bytes(zf.read(meta_name))
+            msg = email.message_from_string(zf.read(meta_name).decode("utf-8"))
             pkg_name = (msg.get("Name") or "").strip()
             pkg_ver = (msg.get("Version") or "").strip()
             if not pkg_name or not pkg_ver:
                 raise ValueError(f"{whl_path}: missing Name or Version in METADATA")
-            lic = _resolve_wheel_license(zf, msg)
+            lic, is_spdx = _resolve_wheel_license(zf, msg, allow_unknown=allow_unknown_license)
         norm = _normalize_pypi_name(pkg_name)
         rel_artifact = whl_path.relative_to(VENDOR_DIR).as_posix()
         components.append(
@@ -184,6 +395,7 @@ def _collect_wheel_dir(wheel_dir: Path, *, group: str, scope: str) -> list[Compo
                 name=pkg_name,
                 version=pkg_ver,
                 license_spdx=lic,
+                license_is_spdx=is_spdx,
                 sha256=expected_hash,
                 purl=f"pkg:pypi/{norm}@{pkg_ver}",
                 artifact=rel_artifact,
@@ -248,10 +460,16 @@ def _collect_dbt_packages(dbt_dir: Path) -> list[ComponentEntry]:
     return components
 
 
-def _cdx_licenses(spdx: str) -> list[dict[str, Any]]:
-    if _SPDX_OPERATORS_RE.search(spdx) or spdx.startswith("LicenseRef-"):
-        return [{"expression": spdx}]
-    return [{"license": {"id": spdx}}]
+def _cdx_licenses(value: str, *, is_spdx: bool = True) -> list[dict[str, Any]]:
+    if not is_spdx:
+        return [{"license": {"name": value}}]
+    if (
+        _SPDX_OPERATORS_RE.search(value)
+        or value.startswith(("LicenseRef-", "DocumentRef-"))
+        or "(" in value
+    ):
+        return [{"expression": value}]
+    return [{"license": {"id": value}}]
 
 
 def _load_root_metadata() -> tuple[str, str, str, str]:
@@ -269,21 +487,25 @@ def _load_root_metadata() -> tuple[str, str, str, str]:
     return name, version, lic, desc
 
 
-def render_outputs() -> tuple[str, str]:
+def _render_sbom_and_markdown(
+    *,
+    wheel_sections: list[tuple[str, list[ComponentEntry]]],
+    dbt_pkgs: list[ComponentEntry],
+    root_ref_suffix: str,
+    title_suffix: str,
+    manifest_source_note: str,
+) -> tuple[str, str, list[str]]:
     root_name, root_version, root_license, root_desc = _load_root_metadata()
     py_ver_path = VENDOR_DIR / "wheels" / "PYTHON_VERSION"
     py_ver = py_ver_path.read_text(encoding="utf-8").strip() if py_ver_path.is_file() else ""
 
-    runtime_wheels = _collect_wheel_dir(VENDOR_DIR / "wheels", group="runtime", scope="required")
-    dev_wheels = _collect_wheel_dir(VENDOR_DIR / "wheels" / "dev", group="dev", scope="optional")
-    dbt_pkgs = _collect_dbt_packages(VENDOR_DIR / "dbt_packages")
-    all_components = [
-        *sorted(runtime_wheels, key=lambda c: (c.name.lower(), c.version)),
-        *sorted(dev_wheels, key=lambda c: (c.name.lower(), c.version)),
-        *sorted(dbt_pkgs, key=lambda c: (c.name.lower(), c.version)),
-    ]
+    all_components: list[ComponentEntry] = []
+    for _, items in wheel_sections:
+        all_components.extend(sorted(items, key=lambda c: (c.name.lower(), c.version)))
+    all_components.extend(sorted(dbt_pkgs, key=lambda c: (c.name.lower(), c.version)))
 
-    root_ref = f"pkg:pypi/{_normalize_pypi_name(root_name)}@{root_version}#skill"
+    undetermined_names = [c.name for c in all_components if c.license_spdx is None]
+    root_ref = f"pkg:pypi/{_normalize_pypi_name(root_name)}@{root_version}#{root_ref_suffix}"
     cdx_components: list[dict[str, Any]] = []
     for c in all_components:
         props = [
@@ -292,19 +514,21 @@ def render_outputs() -> tuple[str, str]:
         ]
         if c.file_count is not None:
             props.append({"name": "2dbt:file_count", "value": str(c.file_count)})
-        cdx_components.append(
-            {
-                "type": "library",
-                "bom-ref": c.bom_ref,
-                "name": c.name,
-                "version": c.version,
-                "scope": c.scope,
-                "purl": c.purl,
-                "hashes": [{"alg": "SHA-256", "content": c.sha256}],
-                "licenses": _cdx_licenses(c.license_spdx),
-                "properties": props,
-            }
-        )
+        if c.license_spdx is None:
+            props.append({"name": "2dbt:license", "value": "undetermined"})
+        comp_doc: dict[str, Any] = {
+            "type": "library",
+            "bom-ref": c.bom_ref,
+            "name": c.name,
+            "version": c.version,
+            "scope": c.scope,
+            "purl": c.purl,
+            "hashes": [{"alg": "SHA-256", "content": c.sha256}],
+        }
+        if c.license_spdx is not None:
+            comp_doc["licenses"] = _cdx_licenses(c.license_spdx, is_spdx=c.license_is_spdx)
+        comp_doc["properties"] = props
+        cdx_components.append(comp_doc)
 
     sbom_doc: dict[str, Any] = {
         "bomFormat": "CycloneDX",
@@ -340,17 +564,17 @@ def render_outputs() -> tuple[str, str]:
 
     lic_counts: dict[str, int] = {}
     for c in all_components:
-        lic_counts[c.license_spdx] = lic_counts.get(c.license_spdx, 0) + 1
+        label = c.license_spdx if c.license_spdx is not None else "undetermined"
+        lic_counts[label] = lic_counts.get(label, 0) + 1
 
     md_lines = [
         "<!-- Auto-generated by scripts/gen_sbom.py from vendor SHA256SUMS and wheel metadata. "
         "Do not edit. -->",
         "",
-        f"# Third-Party Licenses and Bundled Packages (`{SKILL_DIR.name}`)",
+        f"# Third-Party Licenses and Bundled Packages (`{SKILL_DIR.name}`{title_suffix})",
         "",
         f"Skill package `{root_name}=={root_version}` is licensed under `{root_license}`.",
-        "This manifest is generated from verified `SHA256SUMS`, wheel `METADATA`, "
-        "and vendored dbt package `LICENSE` files.",
+        manifest_source_note,
         "",
         "## License Summary",
         "",
@@ -374,12 +598,13 @@ def render_outputs() -> tuple[str, str]:
         )
         for c in sorted(items, key=lambda x: (x.name.lower(), x.version)):
             whl_name = Path(c.artifact).name
+            lic_label = c.license_spdx if c.license_spdx is not None else "undetermined"
             md_lines.append(
-                f"| `{c.name}` | `{c.version}` | `{c.license_spdx}` | `{whl_name}` | `{c.sha256}` |"
+                f"| `{c.name}` | `{c.version}` | `{lic_label}` | `{whl_name}` | `{c.sha256}` |"
             )
 
-    _append_wheel_table("Runtime Python Wheels (`vendor/wheels/`)", runtime_wheels)
-    _append_wheel_table("Dev Python Wheels (`vendor/wheels/dev/`)", dev_wheels)
+    for title, items in wheel_sections:
+        _append_wheel_table(title, items)
 
     if dbt_pkgs:
         md_lines.extend(
@@ -392,18 +617,121 @@ def render_outputs() -> tuple[str, str]:
             ]
         )
         for c in sorted(dbt_pkgs, key=lambda x: x.name.lower()):
+            lic_label = c.license_spdx if c.license_spdx is not None else "undetermined"
             md_lines.append(
-                f"| `{c.name}` | `{c.version}` | `{c.license_spdx}` | "
+                f"| `{c.name}` | `{c.version}` | `{lic_label}` | "
                 f"{c.file_count or 0} | `{c.sha256}` |"
             )
 
     md_lines.append("")
-    return sbom_json, "\n".join(md_lines)
+    return sbom_json, "\n".join(md_lines), undetermined_names
+
+
+def render_outputs() -> tuple[str, str]:
+    runtime_wheels = _collect_wheel_dir(VENDOR_DIR / "wheels", group="runtime", scope="required")
+    dev_wheels = _collect_wheel_dir(VENDOR_DIR / "wheels" / "dev", group="dev", scope="optional")
+    dbt_pkgs = _collect_dbt_packages(VENDOR_DIR / "dbt_packages")
+    sbom_json, licenses_md, _ = _render_sbom_and_markdown(
+        wheel_sections=[
+            ("Runtime Python Wheels (`vendor/wheels/`)", runtime_wheels),
+            ("Dev Python Wheels (`vendor/wheels/dev/`)", dev_wheels),
+        ],
+        dbt_pkgs=dbt_pkgs,
+        root_ref_suffix="skill",
+        title_suffix="",
+        manifest_source_note=(
+            "This manifest is generated from verified `SHA256SUMS`, wheel `METADATA`, "
+            "and vendored dbt package `LICENSE` files."
+        ),
+    )
+    return sbom_json, licenses_md
+
+
+def render_runtime_outputs() -> tuple[str, str, list[str]]:
+    stack_wheels = _collect_wheel_dir(
+        VENDOR_DIR / "wheels" / "runtime",
+        group="runtime_stack",
+        scope="required",
+        required=True,
+        allow_unknown_license=True,
+    )
+    return _render_sbom_and_markdown(
+        wheel_sections=[
+            ("Runtime Stack Python Wheels (`vendor/wheels/runtime/`)", stack_wheels),
+        ],
+        dbt_pkgs=[],
+        root_ref_suffix="runtime",
+        title_suffix=" - Runtime Stack",
+        manifest_source_note=(
+            "This manifest is generated from verified `vendor/wheels/runtime/SHA256SUMS` "
+            "and wheel `METADATA` for the runtime stack pinned by `requirements-runtime.lock.txt`."
+        ),
+    )
+
+
+def _parse_args(argv: list[str]) -> tuple[bool, bool, Path | None]:
+    check = False
+    runtime = False
+    out_dir: Path | None = None
+    idx = 0
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg == "--check":
+            check = True
+        elif arg == "--runtime":
+            runtime = True
+        elif arg == "--out-dir":
+            if idx + 1 >= len(argv):
+                raise ValueError("--out-dir requires a directory path")
+            idx += 1
+            out_dir = Path(argv[idx])
+        elif arg.startswith("--out-dir="):
+            value = arg.split("=", 1)[1]
+            if not value:
+                raise ValueError("--out-dir requires a directory path")
+            out_dir = Path(value)
+        else:
+            raise ValueError(f"unknown argument: {arg}")
+        idx += 1
+
+    if runtime:
+        if check:
+            raise ValueError("--runtime cannot be combined with --check")
+        if out_dir is None:
+            raise ValueError("--runtime requires --out-dir DIR")
+    elif out_dir is not None:
+        raise ValueError("--out-dir can only be used with --runtime")
+    return check, runtime, out_dir
 
 
 def main(argv: list[str]) -> int:
-    sbom_json, licenses_md = render_outputs()
-    if "--check" in argv:
+    try:
+        check, runtime, out_dir = _parse_args(argv)
+        if runtime:
+            assert out_dir is not None
+            sbom_json, licenses_md, undetermined = render_runtime_outputs()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            sbom_path = out_dir / f"{SKILL_DIR.name}-runtime-SBOM.cdx.json"
+            licenses_path = out_dir / f"{SKILL_DIR.name}-runtime-THIRD_PARTY_LICENSES.md"
+            sbom_path.write_text(sbom_json, encoding="utf-8")
+            licenses_path.write_text(licenses_md, encoding="utf-8")
+            if undetermined:
+                names = ", ".join(undetermined)
+                print(
+                    f"warning: license undetermined for {len(undetermined)} "
+                    f"runtime package(s): {names}",
+                    file=sys.stderr,
+                )
+            print(f"wrote {sbom_path}")
+            print(f"wrote {licenses_path}")
+            return 0
+
+        sbom_json, licenses_md = render_outputs()
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if check:
         stale: list[Path] = []
         if not SBOM_PATH.is_file() or SBOM_PATH.read_text(encoding="utf-8") != sbom_json:
             stale.append(SBOM_PATH)
