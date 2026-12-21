@@ -8,8 +8,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import duckdb
-
 from inf2dbt.models.diagnostics import ConversionDiagnostic
 from inf2dbt.models.ir import MappingIR
 
@@ -230,6 +228,8 @@ class ExecutionLogIndex:
 
     def load_parquet(self, path: Path) -> None:
         """Load execution logs from Parquet using DuckDB."""
+        import duckdb
+
         con = duckdb.connect(":memory:")
         try:
             rel = con.execute("SELECT * FROM read_parquet(?)", [str(path)])

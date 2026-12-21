@@ -8,23 +8,20 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
-from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
 from odi2dbt.convert.engine import GeneratedFile
-from odi2dbt.convert.legacy_tests import (
-    deduplicate_tests,
-    parse_yaml_test_entry,
-    sort_column_tests,
-)
 from odi2dbt.core import escaping
 from odi2dbt.core.io_safety import atomic_write_text
 from odi2dbt.core.naming import NameRegistry
 from odi2dbt.core.strict_yaml import DuplicateKeyError, load_yaml_strict
 from odi2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
 from odi2dbt.models.proposal import HierarchyProposal
+
+if TYPE_CHECKING:
+    from jinja2 import Environment
 
 _HASH_PLACEHOLDER = "__CONTENT_HASH_PLACEHOLDER__"
 _HASH_LINE_RE = re.compile(r"^(?:--|#) Content-SHA256:\s*([0-9a-f]{64})\s*$", re.MULTILINE)
@@ -125,6 +122,8 @@ _ESCAPE_FILTERS = {
 
 
 def _build_template_env(templates_dir: str, *, python: bool) -> Environment:
+    from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
+
     env = Environment(
         autoescape=select_autoescape(
             enabled_extensions=("html", "htm", "xml"),
@@ -538,6 +537,8 @@ def build_dbt_project_scaffold_files(
 
 
 def _parse_schema_columns(raw_columns: Any) -> list[dict[str, Any]]:
+    from odi2dbt.convert.legacy_tests import parse_yaml_test_entry, sort_column_tests
+
     cols: list[dict[str, Any]] = []
     for c in raw_columns or []:
         if not isinstance(c, dict) or not c.get("name"):
@@ -561,6 +562,8 @@ def _parse_schema_columns(raw_columns: Any) -> list[dict[str, Any]]:
 
 
 def _parse_source_table_entry(tbl: dict[str, Any]) -> dict[str, Any]:
+    from odi2dbt.convert.legacy_tests import deduplicate_tests, parse_yaml_test_entry
+
     quoting = tbl.get("quoting")
     quote_ident = bool(quoting.get("identifier", False)) if isinstance(quoting, dict) else False
     table_tests = deduplicate_tests(
@@ -581,6 +584,8 @@ def _parse_source_table_entry(tbl: dict[str, Any]) -> dict[str, Any]:
 
 
 def _parse_model_schema_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    from odi2dbt.convert.legacy_tests import deduplicate_tests, parse_yaml_test_entry
+
     cfg = entry.get("config")
     contract = cfg.get("contract") if isinstance(cfg, dict) else None
     enforced = bool(contract.get("enforced")) if isinstance(contract, dict) else False

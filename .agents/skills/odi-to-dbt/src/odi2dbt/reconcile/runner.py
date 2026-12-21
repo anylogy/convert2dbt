@@ -5,14 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-import duckdb
 import sqlglot
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlglot import exp
@@ -300,8 +300,19 @@ class ReconcileSuiteResult:
 _PLAIN_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
 
 
+if TYPE_CHECKING:
+    import duckdb
+
+
+def _duckdb_error_types() -> tuple[type[BaseException], ...]:
+    mod = sys.modules.get("duckdb")
+    return (mod.Error,) if mod is not None else ()
+
+
 @contextmanager
 def _utc_session(con: duckdb.DuckDBPyConnection) -> Iterator[None]:
+    import duckdb
+
     try:
         previous = con.execute("SELECT current_setting('TimeZone')").fetchone()
     except duckdb.Error:  # DuckDB without ICU: TIMESTAMPTZ is always UTC.
@@ -1033,7 +1044,7 @@ def _run_one_table(
                     ),
                 )
             )
-    except (duckdb.Error, OracleReconcileError, UnsafeReconcileConfigError) as exc:
+    except (OracleReconcileError, UnsafeReconcileConfigError, *_duckdb_error_types()) as exc:
         safe_err = sanitize_diagnostic_text(str(exc))[:300]
         msg = f"Reconcile query failed on '{tbl.model_name}': {safe_err}"
         result.diagnostics.append(
@@ -1272,6 +1283,8 @@ def run_duckdb_reconciliation(
 
     own_con = con is None
     if con is None:
+        import duckdb
+
         con = duckdb.connect(suite.duckdb_path or ":memory:")
     ex = DuckDBExecutor(con)
     try:

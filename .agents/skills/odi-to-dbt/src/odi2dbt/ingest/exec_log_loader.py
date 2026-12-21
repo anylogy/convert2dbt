@@ -24,8 +24,6 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
-import duckdb
-
 from odi2dbt.models.diagnostics import ConversionDiagnostic
 from odi2dbt.models.ir import MappingIR
 
@@ -273,6 +271,8 @@ class OdiExecutionLogIndex:
 
     def load_parquet(self, path: Path) -> None:
         self._current_source = path.name
+        import duckdb
+
         con = duckdb.connect(":memory:")
         try:
             rel = con.execute("SELECT * FROM read_parquet(?)", [str(path)])
