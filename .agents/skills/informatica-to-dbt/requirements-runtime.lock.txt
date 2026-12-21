@@ -211,9 +211,9 @@ anyio==4.16.0 \
     #   -c uv-lock-constraints.txt
     #   httpx
     #   httpx2
-apache-airflow==2.11.2 \
-    --hash=sha256:0d29f1ab2d68c26e3f0f67828740b5bd1bd3cdce43a62778fbb242b2d9030abb \
-    --hash=sha256:8866183faba86fa11fc40eac9eebad57d84ab17614cdb14165e8a8f7feb05aae
+apache-airflow==3.3.1 \
+    --hash=sha256:0c047c0a0415b100d2966b35d0f0c191013dc996e7645023178c770296ce8602 \
+    --hash=sha256:a62ee9c46b7b8c919a46a88ee9346e0b36bc4ff10d6f9ac7cde5a6165da52164
     # via
     #   -r requirements-runtime.in
     #   apache-airflow-providers-common-compat
