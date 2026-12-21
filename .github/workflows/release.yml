@@ -1,18 +1,28 @@
 name: Release
+run-name: ${{ (github.event_name == 'schedule' || inputs.dry_run == true) && 'Release rehearsal' || 'Release' }}
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Rehearsal: run every check and build the package, but create no release"
+        type: boolean
+        default: false
+  schedule:
+    # Monday 04:17 UTC; scheduled runs are always rehearsals.
+    - cron: "17 4 * * 1"
 
 permissions: {}
 
 concurrency:
-  group: release-publish
+  # A pending rehearsal must never displace a pending release.
+  group: ${{ (github.event_name == 'schedule' || inputs.dry_run == true) && format('release-rehearsal-{0}', github.ref) || 'release-publish' }}
   cancel-in-progress: false
 
 jobs:
   check:
     name: check version and release tag
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule' || inputs.dry_run == true
     runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -37,7 +47,9 @@ jobs:
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # VERSION on main is normally already released, so rehearsals skip this guard.
       - name: Fail if tag or release already exists
+        if: github.event_name != 'schedule' && inputs.dry_run != true
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -79,6 +91,7 @@ jobs:
   release:
     name: create draft release
     needs: [check, full-ci, airflow-tests, package]
+    if: github.event_name == 'workflow_dispatch' && inputs.dry_run != true && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
@@ -115,9 +128,21 @@ jobs:
             fi
           done
           tag="v${VERSION}"
-          gh release create "$tag" \
-            --repo "$GH_REPO" \
-            --draft \
-            --target "$TARGET_SHA" \
-            --generate-notes \
-            "${assets[@]}"
+          # gh release view ignores drafts and prereleases, so final release notes cover
+          # everything since the last final release rather than the last candidate.
+          prev_tag="$(gh release view --repo "$GH_REPO" --json tagName --jq .tagName)"
+          if [[ -z "$prev_tag" ]]; then
+            echo "error: could not determine the latest final release tag" >&2
+            exit 1
+          fi
+          release_args=(
+            --repo "$GH_REPO"
+            --draft
+            --target "$TARGET_SHA"
+            --generate-notes
+            --notes-start-tag "$prev_tag"
+          )
+          if [[ "$VERSION" == *-* ]]; then
+            release_args+=(--prerelease)
+          fi
+          gh release create "$tag" "${release_args[@]}" "${assets[@]}"

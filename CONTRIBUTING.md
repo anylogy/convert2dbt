@@ -50,7 +50,7 @@ From the Actions tab, open **Airflow tests**, select **Run workflow**, choose th
 This repository follows Semantic Versioning 2.0.0 with `VERSION` as the single source of truth.
 Bump versions with `make bump V=0.2.0` or `make bump PART=minor`, open a pull request, and merge to `main`.
 Do not tag releases by hand.
-Every release goes through the **Release** workflow (`.github/workflows/release.yml`), which runs only on `main`:
+Every release goes through the **Release** workflow (`.github/workflows/release.yml`), which creates releases only from `main`:
 
 ```bash
 gh workflow run release.yml --ref main
@@ -65,6 +65,21 @@ It checks `VERSION` and rejects an existing `v<VERSION>` tag or release, then ru
 
 When all checks pass, the release job verifies `SHA256SUMS` and creates a draft GitHub release for the tested commit SHA without checking out or running repository code.
 It attaches the code archive (`convert2dbt-<VERSION>.tar.gz`), both runtime wheelhouse tars (`convert2dbt-<VERSION>-<skill>-runtime-wheelhouse.tar`), the committed and runtime SBOMs and license manifests for both skills, and `SHA256SUMS` for a person to review and publish.
+
+To rehearse the workflow on any branch without creating a release or rejecting an already-released `VERSION`, pass `dry_run=true`:
+
+```bash
+gh workflow run release.yml --ref <branch> -f dry_run=true
+```
+
+A scheduled rehearsal also runs every Monday at 04:17 UTC on `main`.
+GitHub disables scheduled workflows in a public repository after 60 days without activity, so re-enable **Release** in the Actions tab if it pauses.
+
+To prepare a release candidate for site acceptance, run `make bump V=0.2.0-rc.1`.
+`VERSION` and the `README.md` badge keep `0.2.0-rc.1` (escaped as `0.2.0--rc.1` in the badge URL), while `pyproject.toml`, `__init__.py`, `uv.lock`, and the wheel file name use the PEP 440 spelling `0.2.0rc1`.
+Only the `rc.N` prerelease form (`N` a positive integer without leading zeros) is supported.
+When you run the **Release** workflow for a candidate on `main`, it marks the draft GitHub release as a pre-release.
+After site acceptance passes, cut the final release with `make bump V=0.2.0`, merge to `main`, and run the **Release** workflow; its generated notes start from the previous final release rather than the candidate.
 
 ## Dependabot security updates
 
