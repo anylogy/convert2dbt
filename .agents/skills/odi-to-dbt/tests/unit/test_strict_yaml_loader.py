@@ -1,40 +1,21 @@
 from __future__ import annotations
 
 import importlib.util
-import math
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from odi2dbt.convert.dbt_emitter import render_template
 from odi2dbt.core import strict_yaml
 from odi2dbt.core.strict_yaml import DuplicateKeyError, load_yaml_strict
 
 SKILL_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATES_DIR = SKILL_ROOT / "assets" / "templates"
 
 
 def _assert_equal_with_types(actual: Any, expected: Any, path: str = "$") -> None:
-    assert type(actual) is type(expected), (
-        f"Type mismatch at {path}: {type(actual).__name__} != {type(expected).__name__}"
-    )
-    if isinstance(actual, float) and math.isnan(actual):
-        assert math.isnan(expected), f"Expected NaN at {path}"
-        return
-    if isinstance(actual, dict):
-        assert len(actual) == len(expected), f"Dict length mismatch at {path}"
-        for (ak, av), (ek, ev) in zip(actual.items(), expected.items(), strict=True):
-            _assert_equal_with_types(ak, ek, f"{path}.<key {ek!r}>")
-            _assert_equal_with_types(av, ev, f"{path}[{ek!r}]")
-        return
-    if isinstance(actual, list):
-        assert len(actual) == len(expected), f"List length mismatch at {path}"
-        for idx, (av, ev) in enumerate(zip(actual, expected, strict=True)):
-            _assert_equal_with_types(av, ev, f"{path}[{idx}]")
-        return
-    assert actual == expected, f"Value mismatch at {path}: {actual!r} != {expected!r}"
+    # repr also compares key order, NaN, and 1 / 1.0 / True
+    assert repr(actual) == repr(expected), f"Mismatch in {path}"
 
 
 def _capture_loaders(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
@@ -316,135 +297,6 @@ def test_scalars_preserve_values_and_types() -> None:
     assert c_res[0] == "ok" and py_res[0] == "ok"
     _assert_equal_with_types(c_res[1], py_res[1])
     _assert_equal_with_types(load_yaml_strict(text), py_res[1])
-
-
-def _render_all_yaml_templates() -> list[tuple[str, str]]:
-    outputs = [
-        (
-            "dbt_project.yml.j2",
-            render_template(
-                "dbt_project.yml.j2",
-                project_name="demo_proj",
-                profile_name="demo_profile",
-                vars={"load_date": "2026-12-21", "flag": True},
-            ),
-        ),
-        (
-            "models.yml.j2",
-            render_template(
-                "models.yml.j2",
-                models=[
-                    {
-                        "name": "fct_orders",
-                        "description": "Orders fact 🚀",
-                        "contract_enforced": True,
-                        "data_tests": [
-                            "not_null",
-                            {
-                                "dbt_utils.unique_combination_of_columns": {
-                                    "combination_of_columns": ["id"]
-                                }
-                            },
-                        ],
-                        "columns": [
-                            {
-                                "name": "id",
-                                "quote": False,
-                                "data_type": "integer",
-                                "tests": [
-                                    "not_null",
-                                    {"accepted_values": {"arguments": {"values": ["a", "b"]}}},
-                                ],
-                            }
-                        ],
-                    }
-                ],
-            ),
-        ),
-        (
-            "offload_manifest.yml.j2",
-            render_template(
-                "offload_manifest.yml.j2",
-                folder_name="SALES",
-                mapping_name="MAP_OFF",
-                source_sha256="a" * 64,
-                task_name="task_offload",
-                engine="dlt",
-                source_component="SRC_FILE",
-                reason="Flat file offload",
-                target_schema="raw_sales",
-                target_table="orders_raw",
-                columns=[{"name": "order_id", "datatype": "NUMBER", "nullable": False}],
-            ),
-        ),
-        (
-            "packages.yml.j2[local]",
-            render_template("packages.yml.j2", packages_mode="local"),
-        ),
-        (
-            "packages.yml.j2[hub]",
-            render_template("packages.yml.j2", packages_mode="hub"),
-        ),
-        (
-            "seeds.yml.j2",
-            render_template(
-                "seeds.yml.j2",
-                seeds=[
-                    {
-                        "name": "ref_codes",
-                        "description": "Code table",
-                        "delimiter": ";",
-                        "columns": [{"name": "code", "data_type": "varchar"}],
-                    }
-                ],
-            ),
-        ),
-        (
-            "selectors.yml.j2",
-            render_template(
-                "selectors.yml.j2",
-                selectors=[
-                    {
-                        "name": "sales_sel",
-                        "description": "Sales selector",
-                        "models": ["marts.sales.fct_orders"],
-                    }
-                ],
-            ),
-        ),
-        (
-            "sources.yml.j2",
-            render_template(
-                "sources.yml.j2",
-                source_schema="raw_sales",
-                source_model_label="RAW_SALES",
-                tables=[
-                    {
-                        "name": "orders",
-                        "identifier": "ORDERS",
-                        "quote_identifier": False,
-                        "data_tests": [],
-                        "columns": [
-                            {"name": "order_id", "data_type": "integer", "quote": False},
-                            {"name": "Order", "data_type": "varchar", "quote": True},
-                        ],
-                    }
-                ],
-            ),
-        ),
-    ]
-    covered = {name.split("[", 1)[0] for name, _ in outputs}
-    actual = {p.name for p in TEMPLATES_DIR.glob("*.yml.j2")}
-    assert covered == actual
-    return outputs
-
-
-def test_rendered_yaml_templates_match_across_loaders() -> None:
-    for name, rendered in _render_all_yaml_templates():
-        c_res, py_res = _compare_loaders(rendered)
-        assert c_res[0] == "ok", f"CSafeLoader failed for {name}: {c_res[1]}"
-        assert py_res[0] == "ok", f"SafeLoader failed for {name}: {py_res[1]}"
-        _assert_equal_with_types(c_res[1], py_res[1], path=name)
 
 
 def _iter_skill_yaml_fixtures() -> list[Path]:

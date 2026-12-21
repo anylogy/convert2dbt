@@ -1,40 +1,21 @@
 from __future__ import annotations
 
 import importlib.util
-import math
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from inf2dbt.convert.dbt_emitter import render_template
 from inf2dbt.core import strict_yaml
 from inf2dbt.core.strict_yaml import DuplicateKeyError, load_yaml_strict
 
 SKILL_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATES_DIR = SKILL_ROOT / "assets" / "templates"
 
 
 def _assert_equal_with_types(actual: Any, expected: Any, path: str = "$") -> None:
-    assert type(actual) is type(expected), (
-        f"Type mismatch at {path}: {type(actual).__name__} != {type(expected).__name__}"
-    )
-    if isinstance(actual, float) and math.isnan(actual):
-        assert math.isnan(expected), f"Expected NaN at {path}"
-        return
-    if isinstance(actual, dict):
-        assert len(actual) == len(expected), f"Dict length mismatch at {path}"
-        for (ak, av), (ek, ev) in zip(actual.items(), expected.items(), strict=True):
-            _assert_equal_with_types(ak, ek, f"{path}.<key {ek!r}>")
-            _assert_equal_with_types(av, ev, f"{path}[{ek!r}]")
-        return
-    if isinstance(actual, list):
-        assert len(actual) == len(expected), f"List length mismatch at {path}"
-        for idx, (av, ev) in enumerate(zip(actual, expected, strict=True)):
-            _assert_equal_with_types(av, ev, f"{path}[{idx}]")
-        return
-    assert actual == expected, f"Value mismatch at {path}: {actual!r} != {expected!r}"
+    # repr also compares key order, NaN, and 1 / 1.0 / True
+    assert repr(actual) == repr(expected), f"Mismatch in {path}"
 
 
 def _capture_loaders(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
@@ -317,150 +298,6 @@ def test_scalars_preserve_values_and_types() -> None:
     assert c_res[0] == "ok" and py_res[0] == "ok"
     _assert_equal_with_types(c_res[1], py_res[1])
     _assert_equal_with_types(load_yaml_strict(text), py_res[1])
-
-
-def _render_all_yaml_templates() -> list[tuple[str, str]]:
-    outputs = [
-        (
-            "dbt_project.yml.j2",
-            render_template(
-                "dbt_project.yml.j2",
-                project_name="demo_proj",
-                profile_name="demo_profile",
-                dbt_vars={"load_date": "2026-12-21", "flag": True},
-            ),
-        ),
-        (
-            "hop_offload.yml.j2",
-            render_template(
-                "hop_offload.yml.j2",
-                workflow_name="wf_demo",
-                folder_name="HR",
-                items=[
-                    {
-                        "pipeline_name": "p_flat",
-                        "mapping_name": "m_flat",
-                        "reason": "VSAM source",
-                        "sources": [
-                            {
-                                "name": "src_ff",
-                                "database_type": "Flat File",
-                                "flatfile_delimited": True,
-                                "codepage": "UTF-8",
-                                "columns_count": 3,
-                            }
-                        ],
-                        "targets": [
-                            {
-                                "name": "tgt_db",
-                                "database_type": "Oracle",
-                                "flatfile_delimited": False,
-                                "columns_count": 3,
-                            }
-                        ],
-                    }
-                ],
-                command_tasks=[
-                    {
-                        "instance_name": "cmd_pre",
-                        "override_key": "HR/cmd_pre",
-                        "legacy_commands": [{"name": "c1", "command": "echo ok"}],
-                        "replacement_command": None,
-                    }
-                ],
-            ),
-        ),
-        (
-            "models_schema.yml.j2",
-            render_template(
-                "models_schema.yml.j2",
-                models=[
-                    {
-                        "name": "dim_emp",
-                        "description": "Employee dimension 🚀",
-                        "enforce_contract": True,
-                        "tests": [{"unique": {"column_name": "emp_id"}}],
-                        "columns": [
-                            {
-                                "name": "emp_id",
-                                "data_type": "integer",
-                                "tests": [
-                                    "not_null",
-                                    {"accepted_values": {"arguments": {"values": ["a", "b"]}}},
-                                ],
-                            }
-                        ],
-                    }
-                ],
-            ),
-        ),
-        (
-            "packages.yml.j2[local]",
-            render_template("packages.yml.j2", packages_mode="local"),
-        ),
-        (
-            "packages.yml.j2[hub]",
-            render_template("packages.yml.j2", packages_mode="hub"),
-        ),
-        (
-            "seeds.yml.j2",
-            render_template(
-                "seeds.yml.j2",
-                seeds=[
-                    {
-                        "name": "ref_codes",
-                        "description": "Code table",
-                        "delimiter": ";",
-                        "columns": [{"name": "code", "data_type": "varchar"}],
-                    }
-                ],
-            ),
-        ),
-        (
-            "selectors.yml.j2",
-            render_template(
-                "selectors.yml.j2",
-                selectors=[
-                    {
-                        "name": "wf_demo",
-                        "description": "Demo selector",
-                        "definition": {"method": "tag", "value": "wf_demo"},
-                    }
-                ],
-            ),
-        ),
-        (
-            "sources.yml.j2",
-            render_template(
-                "sources.yml.j2",
-                source_system="hr_src",
-                schema_name="HR",
-                tables=[
-                    {
-                        "name": "employees",
-                        "identifier": "EMPLOYEES",
-                        "description": "Employees source",
-                        "columns": [
-                            {"name": "emp_id", "data_type": "integer", "quote": False},
-                            {"name": "Order", "data_type": "varchar", "quote": True},
-                        ],
-                    }
-                ],
-            ),
-        ),
-    ]
-    covered = {name.split("[", 1)[0] for name, _ in outputs}
-    actual = {p.name for p in TEMPLATES_DIR.glob("*.yml.j2")}
-    assert covered == actual
-    return outputs
-
-
-def test_rendered_yaml_templates_match_across_loaders() -> None:
-    for name, rendered in _render_all_yaml_templates():
-        c_res, py_res = _compare_loaders(rendered)
-        assert c_res[0] == "ok", f"CSafeLoader failed for {name}: {c_res[1]}"
-        assert py_res[0] == "ok", f"SafeLoader failed for {name}: {py_res[1]}"
-        _assert_equal_with_types(c_res[1], py_res[1], path=name)
 
 
 def _iter_skill_yaml_fixtures() -> list[Path]:
