@@ -4,6 +4,7 @@
 [![Version](https://img.shields.io/badge/version-0.1.0-blue)](VERSION)
 [![Python](https://img.shields.io/badge/python-3.12-3776AB)](.agents/skills/informatica-to-dbt/vendor/wheels/PYTHON_VERSION)
 [![dbt-core](https://img.shields.io/badge/dbt--core-1.8%20to%201.12-FF694B)](.agents/skills/informatica-to-dbt/requirements-runtime.in)
+[![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-2.11-017CEE?logo=apacheairflow)](.agents/skills/informatica-to-dbt/requirements-runtime.in)
 [![License](https://img.shields.io/badge/license-Anylogy%20(FSL--1.1%20to%20Apache%202.0)-green)](LICENSE)
 
 Offline agent skills and Python CLIs that migrate Informatica PowerCenter and Oracle Data Integrator 12c exports to `dbt-core` v1 and Apache Airflow via [astronomer-cosmos](https://github.com/astronomer/astronomer-cosmos).

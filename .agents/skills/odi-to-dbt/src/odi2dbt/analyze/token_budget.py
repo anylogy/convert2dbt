@@ -12,7 +12,7 @@ from typing import Any
 
 from odi2dbt.analyze.graph import build_component_graph
 from odi2dbt.core.redaction import LiteralRedactor as SharedLiteralRedactor
-from odi2dbt.core.redaction import format_leak_counts, scrub_secrets, unmasked_literal_counts
+from odi2dbt.core.redaction import format_leak_counts, redact_secrets, unmasked_literal_counts
 from odi2dbt.models.diagnostics import ConversionDiagnostic
 from odi2dbt.models.ir import MappingIR
 
@@ -70,7 +70,7 @@ def find_sensitive_literal_counts(text: str) -> dict[str, int]:
 
 def scrub_pii_for_diagnostics(text: str) -> str:
     """Replace credential and PII shapes in diagnostic or error text irreversibly."""
-    return scrub_secrets(text)
+    return redact_secrets(text)
 
 
 def detect_unredacted_sensitive_literals(

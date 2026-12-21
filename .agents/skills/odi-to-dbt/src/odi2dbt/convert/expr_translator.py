@@ -19,7 +19,7 @@ from sqlglot.errors import ErrorLevel, ParseError, TokenError, UnsupportedError
 
 from odi2dbt.convert.dialects import source_read_dialect, target_write_dialect
 from odi2dbt.core import escaping
-from odi2dbt.core.redaction import scrub_secrets
+from odi2dbt.core.redaction import redact_secrets
 from odi2dbt.core.strict_yaml import normalize_dialect
 from odi2dbt.models.diagnostics import ConversionDiagnostic
 
@@ -126,7 +126,7 @@ def odi_var_name(token: str) -> str:
 
 def todo_placeholder(code: str, what: str) -> str:
     """SQL NULL with a TODO marker that validate rejects; `what` is sanitized for a comment."""
-    safe = re.sub(r"[^A-Za-z0-9 _.,:()=<>#-]+", " ", scrub_secrets(what))[:160].strip()
+    safe = re.sub(r"[^A-Za-z0-9 _.,:()=<>#-]+", " ", redact_secrets(what))[:160].strip()
     return f"null /* {TODO_MARKER}: {code} {safe} */"
 
 

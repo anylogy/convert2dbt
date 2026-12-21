@@ -13,9 +13,9 @@ from odi2dbt.core.redaction import (
     format_leak_counts,
     operator_allows,
     prompt_leak_counts,
+    redact_secrets,
     redact_url,
     scrub_credentials,
-    scrub_secrets,
 )
 from odi2dbt.models.diagnostics import ConversionDiagnostic
 
@@ -123,7 +123,7 @@ def redact_credentials_in_text(text: str) -> str:
 
 def sanitize_diagnostic_text(text: str) -> str:
     """Scrub credentials, DSNs, and PII shapes from captured stderr or exception messages."""
-    return scrub_secrets(text)
+    return redact_secrets(text)
 
 
 def _blocked(source_artifact: str, message: str) -> EgressBlockedError:
