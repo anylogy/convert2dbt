@@ -8,6 +8,7 @@ __pycache__/
 # Local converter state and secrets
 .inf2dbt/
 .odi2dbt/
+.site-acceptance/
 .env.airgap
 
 # Runtime wheelhouse: built on a connected host from requirements-runtime.lock.txt, never committed

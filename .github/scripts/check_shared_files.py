@@ -32,11 +32,13 @@ SHARED = (
     "scripts/gen_sbom.py",
     "scripts/lock_runtime_requirements.sh",
     "scripts/record_gateway_replies.py",
+    "scripts/site_acceptance.py",
     "tests/ssh_test_signer.py",
     "tests/integration/dagbag_probe.py",
     "tests/integration/oracle_harness.py",
     "tests/integration/test_airflow_dagbag_scale.py",
     "tests/integration/test_shared_staging_runtime.py",
+    "tests/integration/test_site_acceptance_oracle.py",
     "tests/unit/dag_slice_stubs.py",
     "tests/unit/gateway_record.py",
     "tests/unit/gateway_replay.py",
@@ -46,6 +48,7 @@ SHARED = (
     "tests/unit/test_diagnostic_codes_reference.py",
     "tests/unit/test_gateway_recordings.py",
     "tests/unit/test_sbom_manifest.py",
+    "tests/unit/test_site_acceptance.py",
     "vendor/wheels/PYTHON_VERSION",
 )
 

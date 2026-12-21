@@ -401,3 +401,4 @@ LLM_API_KEY=... uv run --offline --no-sync python scripts/record_gateway_replies
   It is not written if a reply contains the API key.
 - Review the recorded files, run the test suite, and commit them.
   The tests then replay the recordings through the engine and fail if a scripted reply no longer has the recorded format.
+- For the full on-site recording, leak-scan, smoke, and pilot acceptance procedure, follow [the site acceptance runbook](../../../../docs/site-acceptance.md).
