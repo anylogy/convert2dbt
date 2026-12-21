@@ -66,6 +66,15 @@ It checks `VERSION` and rejects an existing `v<VERSION>` tag or release, then ru
 When all checks pass, the release job verifies `SHA256SUMS` and creates a draft GitHub release for the tested commit SHA without checking out or running repository code.
 It attaches the code archive (`convert2dbt-<VERSION>.tar.gz`), both runtime wheelhouse tars (`convert2dbt-<VERSION>-<skill>-runtime-wheelhouse.tar`), the committed and runtime SBOMs and license manifests for both skills, and `SHA256SUMS` for a person to review and publish.
 
+## Dependabot security updates
+
+Dependabot edits only one skill's lockfile, which breaks the shared-file checks in CI.
+To redo a Dependabot security update for both skills together:
+
+1. On a connected Linux x86_64 host (never at the air-gapped site; this command needs PyPI), run `make refresh-runtime PKG="urllib3==2.8.1 idna==3.22"` with the patched `name==version` pins (or `make refresh-runtime` with no `PKG` to regenerate the runtime lock from `requirements-runtime.in` and `uv.lock`).
+2. Run `make quick` to verify the offline gates for both skills.
+3. Open one pull request containing the updates for both skills, mark it ready for CI, and close the Dependabot pull request.
+
 ## Pull request workflow
 
 1. Create a topic branch from `main`.
