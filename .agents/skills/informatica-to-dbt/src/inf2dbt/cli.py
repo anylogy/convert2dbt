@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -48,25 +49,12 @@ from inf2dbt.convert.dbt_emitter import (
     write_emitted_files,
 )
 from inf2dbt.convert.dbt_packages import install_vendored_packages
-from inf2dbt.convert.deterministic import (
-    DeterministicConversionEngine,
-    built_relation_index,
-    collect_var_values,
-    emit_project_scaffolding,
-    find_shared_targets,
-    merge_schema_yml_files,
-    shared_target_blockers,
-    source_relation_index,
-    var_conflict_diagnostics,
-)
 from inf2dbt.convert.egress_guard import (
     EgressBlockedError,
     load_env_allowed_hosts,
     parse_allowed_hosts,
     sanitize_diagnostic_text,
 )
-from inf2dbt.convert.expr_translator import use_run_id_var
-from inf2dbt.convert.llm_engine import HybridLlmEngine, resolve_ca_bundle
 from inf2dbt.core import dag_manifests
 from inf2dbt.core.approval import (
     ApprovalRefusedError,
@@ -138,12 +126,6 @@ from inf2dbt.propose.hierarchy_planner import (
     proposal_target_path,
     render_proposal_markdown_tree,
 )
-from inf2dbt.reconcile.query_builder import (
-    load_reconcile_config,
-    load_reconcile_config_with_digest,
-    parse_partition_window,
-)
-from inf2dbt.reconcile.runner import execute_reconcile_suite
 from inf2dbt.state.ledger import (
     LedgerIntegrityError,
     SignOffRefusedError,
@@ -153,19 +135,32 @@ from inf2dbt.state.ledger import (
     mask_sample_diffs,
     prompt_pack_metadata,
 )
-from inf2dbt.validate.dbt_validator import (
-    find_dbt_executable,
-    run_dbt_compile,
-    run_offline_duckdb_explain,
-)
 from inf2dbt.validate.provenance_check import (
     DriftStatus,
     IrSourceIndex,
     audit_drift,
     check_provenance_hashes,
 )
-from inf2dbt.validate.recce_runner import run_recce_checks
-from inf2dbt.validate.static_validator import validate_project_directory
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "DeterministicConversionEngine": "inf2dbt.convert.deterministic",
+    "HybridLlmEngine": "inf2dbt.convert.llm_engine",
+    "find_dbt_executable": "inf2dbt.validate.dbt_validator",
+    "run_dbt_compile": "inf2dbt.validate.dbt_validator",
+}
+
+
+def __getattr__(name: str) -> Any:
+    mod_name = _LAZY_EXPORTS.get(name)
+    if mod_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(mod_name), name)
+    globals()[name] = value
+    return value
+
+
+def _lazy(name: str) -> Any:
+    return globals()[name] if name in globals() else __getattr__(name)
 
 _DEFAULT_INGEST_FIELDS = [
     "mapping",
@@ -1577,6 +1572,19 @@ def _ensure_run_id_var_in_project_yml(
 
 
 def _cmd_convert(args: argparse.Namespace) -> int:
+    from inf2dbt.convert.deterministic import (
+        built_relation_index,
+        collect_var_values,
+        emit_project_scaffolding,
+        find_shared_targets,
+        merge_schema_yml_files,
+        shared_target_blockers,
+        source_relation_index,
+        var_conflict_diagnostics,
+    )
+    from inf2dbt.convert.expr_translator import use_run_id_var
+    from inf2dbt.convert.llm_engine import resolve_ca_bundle
+
     t0 = time.monotonic()
     if args.mode == "hybrid" and args.max_fix_attempts > 0 and args.force:
         raise ValueError(
@@ -1761,8 +1769,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         run_id=run_id,
     )
 
-    det_engine = DeterministicConversionEngine()
-    hybrid_engine = HybridLlmEngine(llm_config=llm_cfg) if args.mode == "hybrid" else None
+    det_engine = _lazy("DeterministicConversionEngine")()
+    hybrid_engine = _lazy("HybridLlmEngine")(llm_config=llm_cfg) if args.mode == "hybrid" else None
     assessments, _ = assess_corpus(mappings)
     assess_by_id = {a.artifact_id: a for a in assessments}
     shared_targets = find_shared_targets(mappings)
@@ -1901,7 +1909,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 with use_run_id_var(project_config.overrides.run_id_var):
                     if is_hybrid and hybrid_engine is not None:
                         worker_engine = (
-                            HybridLlmEngine(llm_config=llm_cfg)
+                            _lazy("HybridLlmEngine")(llm_config=llm_cfg)
                             if use_parallel
                             else hybrid_engine
                         )
@@ -2101,10 +2109,10 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             hybrid_engine is not None
             and hybrid_entries
             and llm_cfg.max_fix_attempts > 0
-            and find_dbt_executable() is not None
+            and _lazy("find_dbt_executable")() is not None
         ):
             for dbt_attempt in range(1, llm_cfg.max_fix_attempts + 1):
-                dbt_rep = run_dbt_compile(dbt_dir, offline_stubs=True)
+                dbt_rep = _lazy("run_dbt_compile")(dbt_dir, offline_stubs=True)
                 if dbt_rep.dbt_version:
                     compile_dbt_version = dbt_rep.dbt_version
                 if dbt_rep.passed or not dbt_rep.dbt_available:
@@ -2225,7 +2233,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 if not any_repaired:
                     break
             else:
-                final_dbt = run_dbt_compile(dbt_dir, offline_stubs=True)
+                final_dbt = _lazy("run_dbt_compile")(dbt_dir, offline_stubs=True)
                 if final_dbt.dbt_version:
                     compile_dbt_version = final_dbt.dbt_version
                 if not final_dbt.passed and not any(
@@ -2518,6 +2526,10 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
+    from inf2dbt.validate.dbt_validator import run_offline_duckdb_explain
+    from inf2dbt.validate.recce_runner import run_recce_checks
+    from inf2dbt.validate.static_validator import validate_project_directory
+
     t0 = time.monotonic()
     _check_packages_mode(args)
     dbt_dir = Path(args.dbt_dir).expanduser().resolve()
@@ -2609,7 +2621,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         dbt_compile_status = "SKIPPED"
         dbt_version: str | None = None
         if args.dbt_compile:
-            compile_res = run_dbt_compile(
+            compile_res = _lazy("run_dbt_compile")(
                 dbt_dir,
                 offline_stubs=args.offline_stubs,
                 profiles_dir=profiles_dir,
@@ -2776,6 +2788,12 @@ def _cycle_id_arg(value: str) -> str:
 
 
 def _cmd_reconcile(args: argparse.Namespace) -> int:
+    from inf2dbt.reconcile.query_builder import (
+        load_reconcile_config_with_digest,
+        parse_partition_window,
+    )
+    from inf2dbt.reconcile.runner import execute_reconcile_suite
+
     suite, config_digest = load_reconcile_config_with_digest(Path(args.config))
     suite_updates: dict[str, Any] = {}
     if args.duckdb_path:
@@ -3033,6 +3051,8 @@ def _cmd_signoff(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
     required_cycles_by_model: dict[str, int] | None = None
     if args.config:
+        from inf2dbt.reconcile.query_builder import load_reconcile_config
+
         try:
             suite = load_reconcile_config(Path(args.config))
         except (FileNotFoundError, OSError, ValueError) as exc:
