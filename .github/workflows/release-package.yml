@@ -1,0 +1,134 @@
+name: Release package
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  package:
+    name: build and verify offline package
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DO_NOT_TRACK: "1"
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+      DBT_VERSION_CHECK: "false"
+      DBT_DISABLE_VERSION_CHECK: "true"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.2"
+          enable-cache: false
+
+      - name: Select Python with pip matching vendor/wheels/PYTHON_VERSION
+        run: |
+          set -euo pipefail
+          py_ver="$(tr -d '[:space:]' < .agents/skills/informatica-to-dbt/vendor/wheels/PYTHON_VERSION)"
+          odi_py_ver="$(tr -d '[:space:]' < .agents/skills/odi-to-dbt/vendor/wheels/PYTHON_VERSION)"
+          if [[ "$py_ver" != "$odi_py_ver" ]]; then
+            echo "error: PYTHON_VERSION differs between skills ($py_ver vs $odi_py_ver)" >&2
+            exit 1
+          fi
+          echo "UV_PYTHON=$py_ver" >> "$GITHUB_ENV"
+          build_python=""
+          for cand in python3 "python${py_ver}"; do
+            if command -v "$cand" >/dev/null 2>&1 \
+              && "$cand" -c 'import sys, pip; raise SystemExit(0 if "%d.%d" % sys.version_info[:2] == sys.argv[1] else 1)' "$py_ver" >/dev/null 2>&1; then
+              build_python="$(command -v "$cand")"
+              break
+            fi
+          done
+          if [[ -z "$build_python" ]]; then
+            uv python install "$py_ver"
+            raw_py="$(uv python find "$py_ver")"
+            pip_venv="$RUNNER_TEMP/build-python-venv"
+            rm -rf "$pip_venv"
+            "$raw_py" -m venv "$pip_venv"
+            build_python="$pip_venv/bin/python"
+          fi
+          "$build_python" -c 'import sys, pip; print(f"BUILD_PYTHON={sys.executable} ({sys.version.split()[0]}, pip {pip.__version__})"); raise SystemExit(0 if "%d.%d" % sys.version_info[:2] == sys.argv[1] else 1)' "$py_ver"
+          echo "BUILD_PYTHON=$build_python" >> "$GITHUB_ENV"
+
+      # A release must not trust a shared cache; download both runtime wheelhouses fresh.
+      - name: Download runtime wheelhouses fresh
+        run: |
+          set -euo pipefail
+          for skill in informatica-to-dbt odi-to-dbt; do
+            echo "::group::$skill runtime wheelhouse"
+            (
+              cd ".agents/skills/${skill}"
+              PYTHON_VERSION="$UV_PYTHON" RUNTIME_ONLY=1 scripts/build_offline_wheelhouse.sh
+            )
+            echo "::endgroup::"
+          done
+
+      - name: Build offline release package
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/offline-package"
+          rm -rf "$out_dir"
+          python3 .github/scripts/build_release_package.py build --out "$out_dir" --ref HEAD
+
+      - name: Verify offline release package
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/build_release_package.py verify --dir "$RUNNER_TEMP/offline-package"
+
+      - name: Prove offline install and preflight from unpacked release package
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/offline-package"
+          prove_root="$RUNNER_TEMP/prove-release-package"
+          rm -rf "$prove_root"
+          trap 'rm -rf "$prove_root"' EXIT
+          mkdir -p "$prove_root/extract"
+          version="$(tr -d '[:space:]' < VERSION)"
+          (cd "$out_dir" && sha256sum --strict -c SHA256SUMS)
+          tar -xzf "$out_dir/convert2dbt-${version}.tar.gz" -C "$prove_root/extract"
+          for skill in informatica-to-dbt odi-to-dbt; do
+            tar -xf "$out_dir/convert2dbt-${version}-${skill}-runtime-wheelhouse.tar" -C "$prove_root/extract"
+          done
+          pkg_root="$prove_root/extract/convert2dbt-${version}"
+          if [[ -e "$pkg_root/tests" ]]; then
+            echo "error: release archive still contains tests/" >&2
+            exit 1
+          fi
+          for skill in informatica-to-dbt odi-to-dbt; do
+            skill_dir="$pkg_root/.agents/skills/${skill}"
+            if [[ -e "$skill_dir/tests" || -e "$skill_dir/evals" ]]; then
+              echo "error: release archive still contains ${skill}/tests or ${skill}/evals" >&2
+              exit 1
+            fi
+            prove_venv="$prove_root/venv-${skill}"
+            prove_cache="$prove_root/uv-cache-${skill}"
+            mkdir -p "$prove_cache"
+            echo "::group::prove ${skill}"
+            (
+              cd "$skill_dir"
+              UV_CACHE_DIR="$prove_cache" UV_LINK_MODE=copy INSTALL_DEV=1 INSTALL_RUNTIME=1 \
+                scripts/install_offline.sh "$skill_dir/vendor/wheels" "$prove_venv"
+              scripts/check_airgap_ready.sh "$prove_venv/bin"
+            )
+            echo "::endgroup::"
+            rm -rf "$prove_venv" "$prove_cache"
+          done
+
+      - name: Upload offline package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offline-package
+          path: ${{ runner.temp }}/offline-package
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

@@ -57,7 +57,14 @@ gh workflow run release.yml --ref main
 ```
 
 From the Actions tab, open **Release**, select **Run workflow** on `main`, and start the run.
-It checks `VERSION` and rejects an existing `v<VERSION>` tag or release, runs the **Airflow tests** workflow, and creates a draft GitHub release for the tested commit SHA for a person to publish.
+It checks `VERSION` and rejects an existing `v<VERSION>` tag or release, then runs three workflows on that exact commit SHA:
+
+- **CI** (`ci.yml`): all skills, Airflow DagBag, and Oracle parity jobs, because a merge to `main` runs no CI.
+- **Airflow tests** (`airflow-tests.yml`): end-to-end Airflow DAG run tests for both skills.
+- **Release package** (`release-package.yml`): downloads both runtime wheelhouses fresh without cache, builds and verifies the offline package, proves offline install and air-gap preflight from the unpacked archive, and uploads the package as an artifact.
+
+When all checks pass, the release job verifies `SHA256SUMS` and creates a draft GitHub release for the tested commit SHA without checking out or running repository code.
+It attaches the code archive (`convert2dbt-<VERSION>.tar.gz`), both runtime wheelhouse tars (`convert2dbt-<VERSION>-<skill>-runtime-wheelhouse.tar`), the committed and runtime SBOMs and license manifests for both skills, and `SHA256SUMS` for a person to review and publish.
 
 ## Pull request workflow
 

@@ -217,6 +217,8 @@ _CASES: list[tuple[list[str], CiTargets]] = [
     ),
     (["tests/fixtures/odi/x.xml"], CiTargets.all_jobs()),
     ([".github/workflows/ci.yml"], CiTargets.all_jobs()),
+    ([".github/workflows/release-package.yml"], CiTargets.all_jobs()),
+    ([".github/scripts/build_release_package.py"], CiTargets.all_jobs()),
     (["Makefile", "docs/a.md"], CiTargets.all_jobs()),
     ([".agents/skills/new-skill/SKILL.md"], CiTargets.all_jobs()),
 ]
