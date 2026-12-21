@@ -33,6 +33,7 @@ The build host builds each one into a wheel and stops when the wheel does not in
 `runtime/built-from-sdist.txt` lists these wheels, and `runtime/SHA256SUMS` covers them the same way `vendor/wheels/SHA256SUMS` covers the `inf2dbt` wheel.
 Set `BUILD_PYTHON` to a Python 3.12 with pip when `python3` on the build host is another version.
 To change a pin, edit `requirements-runtime.in` (identical in both skills) and run `./scripts/lock_runtime_requirements.sh` on a Linux x86_64 host with access to the package index.
+From the repository root, `make refresh-runtime` (optionally with `PKG="name==version ..."`) refreshes both skills together, needs PyPI, and is never run at the air-gapped site.
 
 ## Step 1 - Transfer the Skill Directory
 

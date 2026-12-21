@@ -89,7 +89,8 @@ jobs:
             .github/scripts/bump_version.py \
             .github/scripts/check_shared_files.py \
             .github/scripts/check_wheel_matches_source.py \
-            .github/scripts/ci_changes.py
+            .github/scripts/ci_changes.py \
+            .github/scripts/refresh_runtime.py
           bash -n .agents/skills/*/scripts/*.sh
 
       - name: Changed-skill rules and version consistency pass
@@ -97,6 +98,7 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/ci_changes.py --self-test
           python3 .github/scripts/bump_version.py --self-test
+          python3 .github/scripts/refresh_runtime.py --self-test
           python3 .github/scripts/bump_version.py --check
 
   skill:

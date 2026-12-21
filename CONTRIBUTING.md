@@ -39,6 +39,15 @@ make quick
 This repository follows Semantic Versioning 2.0.0 with `VERSION` as the single source of truth.
 Bump versions with `make bump V=0.2.0` or `make bump PART=minor`, then run `make check` before tagging a release.
 
+## Dependabot security updates
+
+Dependabot edits only one skill's lockfile, which breaks the shared-file checks in CI.
+To redo a Dependabot security update for both skills together:
+
+1. On a connected Linux x86_64 host (never at the air-gapped site; this command needs PyPI), run `make refresh-runtime PKG="urllib3==2.8.1 idna==3.22"` with the patched `name==version` pins (or `make refresh-runtime` with no `PKG` to regenerate the runtime lock from `requirements-runtime.in` and `uv.lock`).
+2. Run `make quick` to verify the offline gates for both skills.
+3. Open one pull request containing the updates for both skills, mark it ready for CI, and close the Dependabot pull request.
+
 ## Pull request workflow
 
 1. Create a topic branch from `main`.
