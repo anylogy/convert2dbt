@@ -6,6 +6,7 @@ import hashlib
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -134,18 +135,13 @@ _ESCAPE_FILTERS = {
 }
 
 
-def get_template_env(*, python: bool = False) -> Environment:
-    """Create the Jinja2 environment pointing at assets/templates/.
-
-    The templates are trusted; the values rendered into them are not and go through the
-    escaping filters. With `python`, any multi-line value that skips them fails the render.
-    """
+def _build_template_env(templates_dir: str, *, python: bool) -> Environment:
     env = Environment(
         autoescape=select_autoescape(
             enabled_extensions=("html", "htm", "xml"),
             default_for_string=False,
         ),
-        loader=FileSystemLoader(str(_TEMPLATES_DIR)),
+        loader=FileSystemLoader(templates_dir),
         undefined=StrictUndefined,
         trim_blocks=True,
         lstrip_blocks=True,
@@ -156,9 +152,24 @@ def get_template_env(*, python: bool = False) -> Environment:
     return env
 
 
+@lru_cache(maxsize=16)
+def _cached_template_env(templates_dir: str, *, python: bool) -> Environment:
+    """Return a shared Jinja2 environment; callers must not mutate it."""
+    return _build_template_env(templates_dir, python=python)
+
+
+def get_template_env(*, python: bool = False) -> Environment:
+    """Create the Jinja2 environment pointing at assets/templates/.
+
+    The templates are trusted; the values rendered into them are not and go through the
+    escaping filters. With `python`, any multi-line value that skips them fails the render.
+    """
+    return _build_template_env(str(_TEMPLATES_DIR), python=python)
+
+
 def render_template(template_name: str, **context: Any) -> str:
     """Render a named Jinja2 template from assets/templates/."""
-    env = get_template_env(python=template_name.endswith(".py.j2"))
+    env = _cached_template_env(str(_TEMPLATES_DIR), python=template_name.endswith(".py.j2"))
     return env.get_template(template_name).render(**context)
 
 
