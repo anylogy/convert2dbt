@@ -5,16 +5,13 @@ from __future__ import annotations
 import csv
 import os
 import re
-import shutil
 import subprocess
-import sysconfig
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import duckdb
 import sqlglot
 import yaml
 from sqlglot import exp
@@ -24,6 +21,11 @@ from inf2dbt.convert.dbt_packages import check_project_packages
 from inf2dbt.convert.expr_translator import normalize_dialect
 from inf2dbt.core.strict_yaml import DuplicateKeyError, load_yaml_strict
 from inf2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
+from inf2dbt.validate.dbt_executable import (
+    find_dbt_executable,
+    parse_dbt_version,
+    subprocess_env,
+)
 from inf2dbt.validate.dbt_jinja import (
     MODELS_SCHEMA,
     DbtJinjaRenderer,
@@ -40,10 +42,6 @@ _MISSING_RELATION_PATTERNS = (
 )
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-_VERSION_RE = re.compile(
-    r"(?:installed:\s*|\bdbt(?:-core|-fusion)?\s+(?:version\s+)?)v?(\d+)\.(\d+)\.(\d+)",
-    re.IGNORECASE,
-)
 _EXCLUDED_DIRS = ("target", "dbt_packages", "vendor", "logs", ".venv", "__pycache__")
 
 REQUIRED_DBT_MAJOR = 1
@@ -70,28 +68,6 @@ class DbtValidationResult:
         return not any(d.severity == ErrorSeverity.ERROR for d in self.diagnostics)
 
 
-_DEAD_PROXY = "http://127.0.0.1:9"  # discard port: nothing listens, so a request fails at once
-_PROXY_ENV_KEYS = (
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"
-)
-_LOCAL_HOSTS = "localhost,127.0.0.1,::1"
-
-
-def subprocess_env() -> dict[str, str]:
-    """Environment for dbt / Recce child processes: no telemetry or version check in the air gap."""
-    env = dict(os.environ)
-    env["DO_NOT_TRACK"] = "1"
-    env["DBT_SEND_ANONYMOUS_USAGE_STATS"] = "false"
-    env["DBT_VERSION_CHECK"] = "false"
-    env["DBT_DISABLE_VERSION_CHECK"] = "true"
-    # `dbt --version` asks pypi.org for the latest release whatever DBT_VERSION_CHECK says,
-    # and adapters may fetch too: a dead local proxy keeps every dbt child off the network.
-    for key in _PROXY_ENV_KEYS:
-        env[key] = _DEAD_PROXY
-    env["NO_PROXY"] = env["no_proxy"] = _LOCAL_HOSTS
-    return env
-
-
 def resolve_timeout(timeout_s: float | None) -> float:
     """Explicit timeout, else $INF2DBT_SUBPROCESS_TIMEOUT, else the default."""
     if timeout_s is not None:
@@ -116,32 +92,6 @@ def make_subprocess_runner(timeout_s: float) -> SubprocessRunner:
         )
 
     return _run
-
-
-def find_dbt_executable(explicit_path: str | None = None) -> str | None:
-    """Locate dbt-core v1: explicit arg, $DBT_EXECUTABLE, this venv, PATH, or ~/.local/bin.
-
-    The venv's own dbt is the pinned runtime stack (install_offline.sh INSTALL_RUNTIME=1), so
-    it wins over any other dbt on PATH. check_airgap_ready.sh searches in the same order.
-    """
-    candidates = [
-        explicit_path,
-        os.environ.get("DBT_EXECUTABLE"),
-        str(Path(sysconfig.get_path("scripts")) / "dbt"),
-        shutil.which("dbt"),
-        str(Path.home() / ".local" / "bin" / "dbt"),
-    ]
-    for cand in candidates:
-        if cand and Path(cand).is_file():
-            return str(cand)
-    return None
-
-
-def parse_dbt_version(output: str) -> tuple[int, int, int] | None:
-    match = _VERSION_RE.search(_ANSI_RE.sub("", output or ""))
-    if not match:
-        return None
-    return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
 def _clean(text: str, limit: int = 600) -> str:
@@ -324,6 +274,10 @@ def _load_model_contracts(root: Path) -> dict[str, list[tuple[str, str | None]]]
     return contracts
 
 
+if TYPE_CHECKING:
+    import duckdb
+
+
 def _create_stub_table(
     con: duckdb.DuckDBPyConnection, schema: str, name: str, cols: list[tuple[str, str | None]]
 ) -> None:
@@ -334,6 +288,8 @@ def _create_stub_table(
 
 def materialize_duckdb_source_stubs(dbt_dir: Path, duckdb_path: Path) -> int:
     """Create empty DuckDB stub tables for every source table declared in the project YAML."""
+    import duckdb
+
     root = dbt_dir.expanduser().resolve()
     con = duckdb.connect(str(duckdb_path))
     tables_created = 0
@@ -499,6 +455,8 @@ def run_offline_duckdb_explain(
             continue
         seeds[seed.name] = seed
 
+    import duckdb
+
     with tempfile.TemporaryDirectory(prefix="inf2dbt_stubs_") as tmp:
         db_file = Path(tmp) / "stubs.duckdb"
         result.stub_tables_created = materialize_duckdb_source_stubs(root, db_file)
@@ -639,6 +597,8 @@ def _explain_candidates(
         transpile_note = f"cannot transpile {dialect} SQL to DuckDB: {_clean(str(exc), 300)}"
     if rendered_sql.strip() not in (c.strip() for c in candidates):
         candidates.append(rendered_sql.strip().rstrip(";"))
+    import duckdb
+
     first_error = ""
     for cand in candidates:
         sql = _snapshot_wrap(cand) if is_snapshot else cand

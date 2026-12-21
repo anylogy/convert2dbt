@@ -2,13 +2,14 @@
 """Repeatable offline pipeline benchmark for inf2dbt and odi2dbt.
 
 Times ingest, assess, propose, approve, convert, and validate through each skill's CLI
-``main()`` entry point. Each stage runs in a forked child process so in-process caches start
-cold while the CLI module import is shared. CLI startup time is reported separately as the
-median of three fresh Python processes that only import ``<pkg>.cli``.
+``main()`` entry point. Each stage runs in a fresh Python process, so its time includes the
+interpreter and import time that a user waits for. Python bytecode is cached in a temporary
+folder and warmed up first, as in an installed skill that has run once. CLI startup time is also
+reported on its own, as the median of three processes that only import ``<pkg>.cli``.
 
 dbt itself is not timed or executed. Validate runs without ``--dbt-compile``, and
-``find_dbt_executable`` is replaced across imported package modules so no ``dbt --version``
-probe runs even if dbt is installed on the machine.
+``find_dbt_executable`` is replaced in every stage so no ``dbt --version`` probe runs
+even if dbt is installed on the machine.
 
 Usage:
     benchmark_pipeline.py --skill infa|odi [--estate N] [--repeat R] [--only SUBSTR]
@@ -20,7 +21,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import io
+import importlib.util
 import json
 import os
 import re
@@ -31,8 +32,6 @@ import sys
 import tempfile
 import time
 import traceback
-from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,7 +40,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = REPO_ROOT / ".agents" / "skills"
 STAGES: tuple[str, ...] = ("ingest", "assess", "propose", "approve", "convert", "validate")
 CLI_START_SAMPLES = 3
-PIPE_READ_BYTES = 65536
+CHILD_CRASHED = 70
+# Import every module of the package once, so that no timed stage compiles source.
+WARM_UP = """
+import importlib, pkgutil, sys
+package = importlib.import_module(sys.argv[1])
+for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+    if not module.name.endswith("__main__"):
+        importlib.import_module(module.name)
+"""
 
 _EXCLUDED_SUFFIXES = (
     ".db",
@@ -94,8 +101,7 @@ SKILL_SPECS: dict[str, SkillSpec] = {
 @dataclass(frozen=True)
 class ChildResult:
     elapsed_s: float
-    exit_code: int | None
-    error: str
+    exit_code: int
     output: str
 
 
@@ -110,22 +116,25 @@ class StageRecord:
         return min(self.samples_s)
 
 
-def _no_dbt(*_args: Any, **_kwargs: Any) -> None:
-    return None
-
-
-def disable_dbt_lookup(package: str) -> None:
-    """Replace find_dbt_executable in all imported modules of ``package``."""
-    importlib.import_module(f"{package}.validate.dbt_validator")
+def run_child(package: str, argv: list[str]) -> int:
+    """Run one CLI stage in this process, with test trust and without a dbt lookup."""
+    cli = importlib.import_module(f"{package}.cli")
+    trust = importlib.import_module(f"{package}.core.human_signature")
+    trust.check_protected = lambda path: None  # the parent's trust folder is a temp folder
+    # Every command looks up dbt for the ledger. Older versions have no dbt_executable module.
+    lookup_modules = [cli]
+    if importlib.util.find_spec(f"{package}.validate.dbt_executable"):
+        lookup_modules.append(importlib.import_module(f"{package}.validate.dbt_executable"))
+    if argv[0] == "validate" or len(lookup_modules) == 1:
+        lookup_modules.append(importlib.import_module(f"{package}.validate.dbt_validator"))
+    for module in lookup_modules:
+        module.find_dbt_executable = lambda *_args, **_kwargs: None
     try:
-        importlib.import_module(f"{package}.validate")
-    except ModuleNotFoundError:
-        pass
-    prefix = f"{package}."
-    for name, module in list(sys.modules.items()):
-        if (name == package or name.startswith(prefix)) and module is not None:
-            if hasattr(module, "find_dbt_executable"):
-                module.find_dbt_executable = _no_dbt
+        rc = cli.main(argv)
+    except Exception:
+        traceback.print_exc()
+        return CHILD_CRASHED
+    return int(rc or 0)
 
 
 def measure_cli_start(package: str, samples: int = CLI_START_SAMPLES) -> tuple[float, list[float]]:
@@ -143,75 +152,16 @@ def measure_cli_start(package: str, samples: int = CLI_START_SAMPLES) -> tuple[f
     return round(statistics.median(raw), 4), raw
 
 
-def run_in_fork(fn: Callable[[], int | None]) -> ChildResult:
-    """Execute ``fn`` in a forked child so module caches start cold."""
-    read_fd, write_fd = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        os.close(read_fd)
-        out_buf = io.StringIO()
-        err_buf = io.StringIO()
-        exit_code: int | None = 0
-        error = ""
-        t0 = time.perf_counter()
-        try:
-            with redirect_stdout(out_buf), redirect_stderr(err_buf):
-                rc = fn()
-            exit_code = 0 if rc is None else int(rc)
-        except SystemExit as exc:
-            if exc.code is None:
-                exit_code = 0
-            elif isinstance(exc.code, int):
-                exit_code = exc.code
-            else:
-                exit_code = None
-                error = f"SystemExit: {exc.code}"
-        except BaseException:
-            exit_code = None
-            error = traceback.format_exc()
-        dt = time.perf_counter() - t0
-        payload = json.dumps(
-            {
-                "elapsed_s": dt,
-                "exit_code": exit_code,
-                "error": error,
-                "output": (err_buf.getvalue() + out_buf.getvalue())[-1000:],
-            }
-        ).encode("utf-8")
-        try:
-            view = memoryview(payload)
-            written = 0
-            while written < len(view):
-                written += os.write(write_fd, view[written:])
-        finally:
-            os.close(write_fd)
-            os._exit(0)
-
-    os.close(write_fd)
-    chunks: list[bytes] = []
-    try:
-        while data := os.read(read_fd, PIPE_READ_BYTES):
-            chunks.append(data)
-    finally:
-        os.close(read_fd)
-    _, status = os.waitpid(pid, 0)
-    if not chunks:
-        raise RuntimeError(f"Forked child exited without output (wait status {status}).")
-    raw = json.loads(b"".join(chunks).decode("utf-8"))
-    return ChildResult(
-        elapsed_s=float(raw["elapsed_s"]),
-        exit_code=raw["exit_code"],
-        error=str(raw["error"]),
-        output=str(raw["output"]),
-    )
-
-
-def _checked_fork(stage: str, name: str, fn: Callable[[], int | None]) -> ChildResult:
-    result = run_in_fork(fn)
-    if result.exit_code is None:
-        detail = result.error.strip() or result.output.strip() or "unknown error"
-        raise RuntimeError(f"{name}/{stage} raised an exception:\n{detail}")
-    return result
+def run_stage(package: str, stage: str, name: str, argv: list[str]) -> ChildResult:
+    """Time one CLI command in a fresh process."""
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--child", package, *argv]
+    t0 = time.perf_counter()
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    elapsed = time.perf_counter() - t0
+    output = (proc.stderr + proc.stdout)[-1000:]
+    if proc.returncode == CHILD_CRASHED or proc.returncode < 0:
+        raise RuntimeError(f"{name}/{stage} raised an exception:\n{output.strip()}")
+    return ChildResult(elapsed_s=elapsed, exit_code=proc.returncode, output=output)
 
 
 def _ir_has_manifest(ir_dir: Path) -> bool:
@@ -233,7 +183,6 @@ def _record_stage(
     res: ChildResult,
 ) -> None:
     elapsed = round(res.elapsed_s, 4)
-    assert res.exit_code is not None
     existing = results.get(stage)
     if existing is None:
         results[stage] = StageRecord(
@@ -250,7 +199,6 @@ def _record_stage(
 
 def run_input(
     spec: SkillSpec,
-    main_fn: Callable[[list[str]], int],
     signing_helpers: Any,
     out_dir: Path,
     name: str,
@@ -274,94 +222,90 @@ def run_input(
 
         ingest_rc = 0
         if source_xml is not None:
-            res = _checked_fork(
+            res = run_stage(
+                spec.package,
                 "ingest",
                 name,
-                lambda src=source_xml, ir=ir_dir, db=db_args: main_fn(
-                    ["ingest", "--input", str(src), "--out-ir", str(ir), *db]
-                ),
+                ["ingest", "--input", str(source_xml), "--out-ir", str(ir_dir), *db_args],
             )
             _record_stage(results, "ingest", res)
-            ingest_rc = res.exit_code or 0
+            ingest_rc = res.exit_code
             if ingest_rc != 0 and not _ir_has_manifest(ir_dir):
                 continue
 
-        res = _checked_fork(
-            "assess",
-            name,
-            lambda ir=ir_dir, db=db_args: main_fn(["assess", "--ir-dir", str(ir), *db]),
-        )
+        res = run_stage(spec.package, "assess", name, ["assess", "--ir-dir", str(ir_dir), *db_args])
         _record_stage(results, "assess", res)
 
         if ingest_rc != 0 or not _ir_has_mappings(ir_dir):
             continue
 
-        res = _checked_fork(
+        res = run_stage(
+            spec.package,
             "propose",
             name,
-            lambda ir=ir_dir, prop=prop_dir, dia=propose_dialect, db=db_args: main_fn(
-                ["propose", "--ir-dir", str(ir), "--out-proposal", str(prop), *dia, *db]
-            ),
+            [
+                "propose",
+                "--ir-dir",
+                str(ir_dir),
+                "--out-proposal",
+                str(prop_dir),
+                *propose_dialect,
+                *db_args,
+            ],
         )
         _record_stage(results, "propose", res)
         if not list(prop_dir.glob("*.yml")):
             continue
 
         approve_argv = ["approve", "--proposal", str(prop_dir), "--ir-dir", str(ir_dir), *db_args]
-        req_res = _checked_fork(
-            "approve-request",
-            name,
-            lambda argv=approve_argv: main_fn(argv),
-        )
+        req_res = run_stage(spec.package, "approve-request", name, approve_argv)
         if req_res.exit_code not in (0, 1):
             detail = req_res.output.strip() or f"exit {req_res.exit_code}"
             raise RuntimeError(f"{name}/approve request failed:\n{detail}")
         signing_helpers.sign_approval_requests(prop_dir)
 
-        res = _checked_fork("approve", name, lambda argv=approve_argv: main_fn(argv))
+        res = run_stage(spec.package, "approve", name, approve_argv)
         _record_stage(results, "approve", res)
 
-        res = _checked_fork(
+        res = run_stage(
+            spec.package,
             "convert",
             name,
-            lambda prop=prop_dir, ir=ir_dir, dia=dialect_args, dbt=dbt_dir, db=db_args: main_fn(
-                [
-                    "convert",
-                    "--proposal",
-                    str(prop),
-                    "--ir-dir",
-                    str(ir),
-                    *dia,
-                    "--dbt-dir",
-                    str(dbt),
-                    "--mode",
-                    "deterministic",
-                    "--schema-freeze",
-                    "true",
-                    "--packages-mode",
-                    "local",
-                    *db,
-                ]
-            ),
+            [
+                "convert",
+                "--proposal",
+                str(prop_dir),
+                "--ir-dir",
+                str(ir_dir),
+                *dialect_args,
+                "--dbt-dir",
+                str(dbt_dir),
+                "--mode",
+                "deterministic",
+                "--schema-freeze",
+                "true",
+                "--packages-mode",
+                "local",
+                *db_args,
+            ],
         )
         _record_stage(results, "convert", res)
 
-        res = _checked_fork(
+        res = run_stage(
+            spec.package,
             "validate",
             name,
-            lambda dbt=dbt_dir, ir=ir_dir, dia=dialect_args, db=db_args: main_fn(
-                [
-                    "validate",
-                    "--dbt-dir",
-                    str(dbt),
-                    "--ir-dir",
-                    str(ir),
-                    *dia,
-                    "--packages-mode",
-                    "local",
-                    *db,
-                ]
-            ),
+            [
+                "validate",
+                "--dbt-dir",
+                str(dbt_dir),
+                "--ir-dir",
+                str(ir_dir),
+                *dialect_args,
+                "--packages-mode",
+                "local",
+                *db_args,
+            ],
         )
         _record_stage(results, "validate", res)
 
@@ -400,7 +344,7 @@ def format_markdown_table(
 ) -> str:
     lines = [
         f"CLI start (median of {CLI_START_SAMPLES} imports of {package}.cli): {cli_start_s:.3f}s"
-        f" (best of {repeat} repeat(s), dbt disabled)",
+        f". Stages: fresh process each, best of {repeat} repeat(s), dbt disabled",
         "",
         "| Input | " + " | ".join(STAGES) + " | total |",
         "| --- | " + " | ".join("---:" for _ in (*STAGES, "total")) + " |",
@@ -540,13 +484,17 @@ def _run_benchmark(args: argparse.Namespace) -> int:
     spec = SKILL_SPECS[args.skill]
     sys.path[:0] = [str(spec.skill_dir / "tests"), str(spec.skill_dir / "tests" / "integration")]
 
-    cli_start_s, cli_samples_s = measure_cli_start(spec.package)
     import pytest
     import signing_helpers
 
-    main_fn = importlib.import_module(f"{spec.package}.cli").main
-    disable_dbt_lookup(spec.package)
     monkeypatch = pytest.MonkeyPatch()
+    bytecode_dir = tempfile.TemporaryDirectory(prefix=f"{spec.package}-bench-pyc-")
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", bytecode_dir.name)
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    subprocess.run(
+        [sys.executable, "-c", WARM_UP, spec.package], check=True, stdout=subprocess.DEVNULL
+    )
+    cli_start_s, cli_samples_s = measure_cli_start(spec.package)
     signing_helpers.enable_test_trust(monkeypatch)
 
     tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
@@ -567,7 +515,6 @@ def _run_benchmark(args: argparse.Namespace) -> int:
         for xml_path in fixtures:
             all_results[xml_path.stem] = run_input(
                 spec,
-                main_fn,
                 signing_helpers,
                 out_dir,
                 xml_path.stem,
@@ -586,7 +533,6 @@ def _run_benchmark(args: argparse.Namespace) -> int:
             estate_name = f"estate{args.estate}"
             all_results[estate_name] = run_input(
                 spec,
-                main_fn,
                 signing_helpers,
                 out_dir,
                 estate_name,
@@ -608,6 +554,7 @@ def _run_benchmark(args: argparse.Namespace) -> int:
         return 0
     finally:
         monkeypatch.undo()
+        bytecode_dir.cleanup()
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
 
@@ -645,7 +592,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parse_args(argv)
+    raw = sys.argv[1:] if argv is None else argv
+    if raw[:1] == ["--child"]:
+        return run_child(raw[1], raw[2:])
+    args = _parse_args(raw)
     if args.compare is not None:
         return compare_outputs(Path(args.compare[0]), Path(args.compare[1]))
     try:

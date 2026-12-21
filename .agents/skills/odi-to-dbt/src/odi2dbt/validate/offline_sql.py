@@ -17,9 +17,8 @@ import tempfile
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import duckdb
 import sqlglot
 import yaml
 from sqlglot import exp
@@ -291,6 +290,10 @@ def load_model_contracts(root: Path) -> dict[str, list[tuple[str, str | None]]]:
     return contracts
 
 
+if TYPE_CHECKING:
+    import duckdb
+
+
 def materialize_source_stubs(root: Path, con: duckdb.DuckDBPyConnection) -> int:
     created = 0
     for src in load_sources(root):
@@ -301,6 +304,8 @@ def materialize_source_stubs(root: Path, con: duckdb.DuckDBPyConnection) -> int:
 
 
 def materialize_source_stubs_file(dbt_dir: Path, duckdb_path: Path) -> int:
+    import duckdb
+
     con = duckdb.connect(str(duckdb_path))
     try:
         return materialize_source_stubs(dbt_dir.expanduser().resolve(), con)
@@ -428,6 +433,8 @@ def _explain_candidates(
                 candidates.append(raw)
         except (ParseError, TokenError):
             pass
+    import duckdb
+
     first_error = ""
     for cand in candidates:
         try:
@@ -647,6 +654,8 @@ def run_offline_explain(
             return Relation(None, source_name, table_name)
         return Relation(None, src.schema, src.identifier)
 
+    import duckdb
+
     with tempfile.TemporaryDirectory(prefix="odi2dbt_explain_") as tmp:
         con = duckdb.connect(str(Path(tmp) / "stubs.duckdb"))
         try:
@@ -773,6 +782,8 @@ def _explain_node(
             continue
         if incremental:
             continue
+        import duckdb
+
         try:
             described = con.execute(f"DESCRIBE {sql}").fetchall()
         except duckdb.Error as exc:

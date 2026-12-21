@@ -394,7 +394,7 @@ def detect_dbt_version(
     allow_subprocess: bool = True,
 ) -> str | None:
     """Detect installed dbt-core version offline (dist-info first, subprocess fallback)."""
-    from inf2dbt.validate.dbt_validator import (
+    from inf2dbt.validate.dbt_executable import (
         find_dbt_executable,
         parse_dbt_version,
         subprocess_env,

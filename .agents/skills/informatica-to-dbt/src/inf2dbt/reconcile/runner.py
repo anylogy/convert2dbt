@@ -5,15 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-import duckdb
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError, TokenError
@@ -256,6 +256,15 @@ def _fetch_one_lower(ex: SqlExecutor, sql: str) -> dict[str, Any]:
     return {h.lower(): v for h, v in zip(headers, rows[0], strict=False)}
 
 
+if TYPE_CHECKING:
+    import duckdb
+
+
+def _duckdb_error_types() -> tuple[type[BaseException], ...]:
+    mod = sys.modules.get("duckdb")
+    return (mod.Error,) if mod is not None else ()
+
+
 @contextmanager
 def _utc_session(con: duckdb.DuckDBPyConnection) -> Iterator[None]:
     """Pin the DuckDB session TimeZone to UTC for the run, then restore it.
@@ -263,6 +272,8 @@ def _utc_session(con: duckdb.DuckDBPyConnection) -> Iterator[None]:
     Canonical TIMESTAMPTZ text is already UTC by construction; pinning also makes implicit
     TIMESTAMPTZ casts (DATE, plain TIMESTAMP) and sample values independent of the session.
     """
+    import duckdb
+
     try:
         previous = con.execute("SELECT current_setting('TimeZone')").fetchone()
     except duckdb.Error:  # DuckDB without ICU: TIMESTAMPTZ is always UTC.
@@ -748,6 +759,8 @@ def _compare_extracts_locally(
             )
             for r in rows
         ]
+
+    import duckdb
 
     local = duckdb.connect(":memory:")
     try:
@@ -1766,7 +1779,7 @@ def run_reconciliation(
                         ),
                     )
                 )
-        except (OracleReconcileError, duckdb.Error, UnsafeReconcileConfigError) as exc:
+        except (OracleReconcileError, UnsafeReconcileConfigError, *_duckdb_error_types()) as exc:
             safe_err = sanitize_diagnostic_text(str(exc))[:400]
             for pending in (t for t in tiers_to_run if t not in done_tiers):
                 _record(_not_run_result(spec, pending, safe_err))
@@ -1888,6 +1901,8 @@ def run_duckdb_reconciliation(
     Both tables are read through one DuckDB connection (local or attached tables), so all
     SQL is DuckDB SQL. The session TimeZone is pinned to UTC for the run and then restored.
     """
+    import duckdb
+
     owns_con = con is None
     conn = con or duckdb.connect(suite.duckdb_path or ":memory:")
     shared = DuckDBExecutor(conn)

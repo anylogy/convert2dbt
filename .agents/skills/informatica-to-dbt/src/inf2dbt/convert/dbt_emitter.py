@@ -8,16 +8,18 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
-from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 
 from inf2dbt.core import escaping
 from inf2dbt.core.io_safety import atomic_write_text
 from inf2dbt.core.naming import NameRegistry
 from inf2dbt.core.strict_yaml import DuplicateKeyError, load_yaml_strict
 from inf2dbt.models.diagnostics import ConversionDiagnostic, EmittedFile, ErrorSeverity
+
+if TYPE_CHECKING:
+    from jinja2 import Environment
 
 
 def _resolve_templates_dir() -> Path:
@@ -136,6 +138,8 @@ _ESCAPE_FILTERS = {
 
 
 def _build_template_env(templates_dir: str, *, python: bool) -> Environment:
+    from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
+
     env = Environment(
         autoescape=select_autoescape(
             enabled_extensions=("html", "htm", "xml"),
