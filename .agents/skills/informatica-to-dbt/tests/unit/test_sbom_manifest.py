@@ -166,6 +166,31 @@ def test_runtime_sbom_license_handling(tmp_path: Path) -> None:
     assert "| `non-spdx-apache` | `3.0.0` | `Apache 2.0` |" in md_text
 
 
+def test_runtime_sbom_reads_non_ascii_license_metadata(tmp_path: Path) -> None:
+    skill_copy = _copy_skill_fixture(tmp_path)
+    runtime_dir = skill_copy / "vendor" / "wheels" / "runtime"
+    runtime_dir.mkdir(parents=True)
+    _make_wheel(
+        runtime_dir,
+        "accented-license",
+        "1.0.0",
+        "Metadata-Version: 2.1\nName: accented-license\nVersion: 1.0.0\n"
+        "License: Copyright J\u00f6rg, all uses allowed\n",
+    )
+    _write_sums(runtime_dir)
+
+    out_dir = tmp_path / "out"
+    proc = _run_gen_sbom(skill_copy, "--runtime", "--out-dir", str(out_dir))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    sbom = json.loads(
+        (out_dir / f"{SKILL_ROOT.name}-runtime-SBOM.cdx.json").read_text(encoding="utf-8")
+    )
+    (component,) = sbom["components"]
+    assert component["licenses"] == [
+        {"license": {"name": "Copyright J\u00f6rg, all uses allowed"}}
+    ]
+
+
 def test_runtime_sbom_fails_on_checksum_mismatch(tmp_path: Path) -> None:
     skill_copy = _copy_skill_fixture(tmp_path)
     runtime_dir = skill_copy / "vendor" / "wheels" / "runtime"

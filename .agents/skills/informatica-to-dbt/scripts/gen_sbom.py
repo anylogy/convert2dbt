@@ -381,7 +381,7 @@ def _collect_wheel_dir(
             )
             if meta_name is None:
                 raise ValueError(f"{whl_path}: missing .dist-info/METADATA")
-            msg = email.message_from_bytes(zf.read(meta_name))
+            msg = email.message_from_string(zf.read(meta_name).decode("utf-8"))
             pkg_name = (msg.get("Name") or "").strip()
             pkg_ver = (msg.get("Version") or "").strip()
             if not pkg_name or not pkg_ver:
