@@ -1,0 +1,72 @@
+name: Airflow tests
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  airflow-tests:
+    name: ${{ matrix.skill }} (Airflow DAG run)
+    runs-on: ${{ vars.CI_RUNS_ON != '' && fromJSON(vars.CI_RUNS_ON) || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        skill: [informatica-to-dbt, odi-to-dbt]
+    defaults:
+      run:
+        shell: bash
+        working-directory: .agents/skills/${{ matrix.skill }}
+    env:
+      DO_NOT_TRACK: "1"
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+      DBT_VERSION_CHECK: "false"
+      DBT_DISABLE_VERSION_CHECK: "true"
+      RUN_AIRFLOW_DAG_TESTS: "1"
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__COSMOS__ENABLE_CACHE: "False"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.2"
+          # Self-hosted runners keep the uv cache on disk (~/.cache/uv); uploading it to the
+          # GitHub cache would pack the runner user's whole uv cache and can stall the job.
+          enable-cache: ${{ vars.CI_RUNS_ON == '' }}
+          cache-dependency-glob: |
+            .agents/skills/${{ matrix.skill }}/uv.lock
+            .agents/skills/${{ matrix.skill }}/pyproject.toml
+            .agents/skills/${{ matrix.skill }}/requirements-runtime.lock.txt
+            .agents/skills/${{ matrix.skill }}/vendor/wheels/PYTHON_VERSION
+
+      - name: Use the wheelhouse Python version
+        run: echo "UV_PYTHON=$(tr -d '[:space:]' < vendor/wheels/PYTHON_VERSION)" >> "$GITHUB_ENV"
+
+      - name: Install the locked dev environment
+        run: uv sync --locked
+
+      - name: Restore the runtime wheelhouse
+        id: runtime-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .agents/skills/${{ matrix.skill }}/vendor/wheels/runtime
+          key: runtime-wheelhouse-v1-${{ runner.os }}-${{ matrix.skill }}-${{ hashFiles(format('.agents/skills/{0}/requirements-runtime.lock.txt', matrix.skill), format('.agents/skills/{0}/vendor/wheels/PYTHON_VERSION', matrix.skill), format('.agents/skills/{0}/scripts/build_offline_wheelhouse.sh', matrix.skill)) }}
+
+      - name: Download the pinned runtime wheelhouse (requirements-runtime.lock.txt)
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: RUNTIME_ONLY=1 scripts/build_offline_wheelhouse.sh
+
+      - name: Install the runtime stack offline into the dev environment
+        run: RUNTIME_ONLY=1 scripts/install_offline.sh "$PWD/vendor/wheels" "$PWD/.venv"
+
+      - name: Run generated DAGs end to end with Airflow
+        run: |
+          uv run --offline --no-sync pytest -o addopts= -v -s -p no:cacheprovider \
+            tests/integration/test_airflow_dag_run.py

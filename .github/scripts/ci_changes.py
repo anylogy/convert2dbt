@@ -56,8 +56,8 @@ _DAG_ONLY = re.compile(
     r"|src/(?:inf2dbt|odi2dbt)/(?:convert/cosmos_emitter\.py|core/dag_manifests\.py"
     r"|validate/dag_gate\.py)$"
     r"|tests/integration/(?:dagbag_probe\.py|dag_scale_estate\.py"
-    r"|test_airflow_dagbag_[^/]+\.py|test_issue90_shared_table_dags\.py"
-    r"|test_shared_staging_runtime\.py)$"
+    r"|test_airflow_dag_run\.py|test_airflow_dagbag_[^/]+\.py"
+    r"|test_issue90_shared_table_dags\.py|test_shared_staging_runtime\.py)$"
     r")"
 )
 _ORACLE_ONLY = re.compile(
@@ -160,6 +160,10 @@ _CASES: list[tuple[list[str], CiTargets]] = [
         CiTargets(["informatica-to-dbt"], ["informatica-to-dbt"], []),
     ),
     (
+        [".agents/skills/odi-to-dbt/tests/integration/test_airflow_dag_run.py"],
+        CiTargets(["odi-to-dbt"], ["odi-to-dbt"], []),
+    ),
+    (
         [
             ".agents/skills/informatica-to-dbt/src/inf2dbt/reconcile/oracle_adapter.py",
             ".agents/skills/informatica-to-dbt/vendor/wheels/inf2dbt-0.1.0-py3-none-any.whl",
@@ -231,6 +235,8 @@ _CASES: list[tuple[list[str], CiTargets]] = [
     ),
     (["tests/fixtures/odi/x.xml"], CiTargets.all_jobs()),
     ([".github/workflows/ci.yml"], CiTargets.all_jobs()),
+    ([".github/workflows/release-package.yml"], CiTargets.all_jobs()),
+    ([".github/scripts/build_release_package.py"], CiTargets.all_jobs()),
     (["Makefile", "docs/a.md"], CiTargets.all_jobs()),
     ([".agents/skills/new-skill/SKILL.md"], CiTargets.all_jobs()),
 ]
