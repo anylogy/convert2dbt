@@ -96,9 +96,9 @@ jobs:
       - name: Changed-skill rules and version consistency pass
         run: |
           set -euo pipefail
+          python3 .github/scripts/refresh_runtime.py --self-test
           python3 .github/scripts/ci_changes.py --self-test
           python3 .github/scripts/bump_version.py --self-test
-          python3 .github/scripts/refresh_runtime.py --self-test
           python3 .github/scripts/bump_version.py --check
 
   skill:
