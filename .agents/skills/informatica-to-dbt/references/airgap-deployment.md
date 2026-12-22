@@ -41,6 +41,9 @@ From the repository root, `make refresh-runtime` (optionally with `PKG="name==ve
 
 Download all files from the GitHub release into one directory and verify the checksums before extraction.
 The committed SBOM (`informatica-to-dbt-SBOM.cdx.json`, matching `vendor/SBOM.cdx.json`) covers the vendored wheels and dbt packages, and the runtime SBOM (`informatica-to-dbt-runtime-SBOM.cdx.json`) covers the runtime stack in `vendor/wheels/runtime/`.
+When `scripts/gen_sbom.py` cannot resolve the license of a runtime wheel, it applies the reviewed entry in `_LICENSE_OVERRIDES` for that exact wheel SHA-256.
+The source of each override is in the `2dbt:license_source` property and in the `License Overrides` table.
+An `undetermined` entry means that nobody has verified the license of that exact wheel yet.
 
 ```bash
 sha256sum --strict -c SHA256SUMS
