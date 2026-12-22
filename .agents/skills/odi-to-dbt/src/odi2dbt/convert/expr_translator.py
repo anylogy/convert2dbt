@@ -818,6 +818,7 @@ def translate_odi_expression(
                 f"that must be ported) in '{raw_expr}'.",
             )
     try:
+        # The default copy also resets parent links, which the boolean rules read.
         transpiled = tree.sql(
             dialect=target_write_dialect(tgt_d),
             unsupported_level=ErrorLevel.RAISE,

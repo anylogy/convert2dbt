@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -3095,8 +3096,20 @@ def _canonicalize_expr_ast(node: Any, dialect: str) -> str:
             n.set("this", n.this.lower())
         return n
 
-    copied = copied.transform(_lower_unquoted)
-    return copied.sql(dialect=dialect)
+    copied = copied.transform(_lower_unquoted, copy=False)
+    return copied.sql(dialect=dialect, copy=False)
+
+
+@lru_cache(maxsize=1024)
+def _canonicalize_group_by_expr(gb: str, dialect: str) -> str | None:
+    import sqlglot
+    from sqlglot.errors import ParseError, TokenError
+
+    try:
+        gb_tree = sqlglot.parse_one(_strip_jinja_for_expr_ast(gb), read=dialect)
+    except (ParseError, TokenError, ValueError):
+        return None
+    return _canonicalize_expr_ast(gb_tree, dialect)
 
 
 def _has_ungrouped_columns(
@@ -3115,11 +3128,9 @@ def _has_ungrouped_columns(
 
     gb_canonical: set[str] = set()
     for gb in group_by_exprs:
-        try:
-            gb_tree = sqlglot.parse_one(_strip_jinja_for_expr_ast(gb), read=dialect)
-        except (ParseError, TokenError, ValueError):
-            continue
-        gb_canonical.add(_canonicalize_expr_ast(gb_tree, dialect))
+        canon = _canonicalize_group_by_expr(gb, dialect)
+        if canon is not None:
+            gb_canonical.add(canon)
 
     try:
         tree = sqlglot.parse_one(_strip_jinja_for_expr_ast(expr_sql), read=dialect)

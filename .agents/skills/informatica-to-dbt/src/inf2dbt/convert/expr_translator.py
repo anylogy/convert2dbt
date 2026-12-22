@@ -3312,6 +3312,7 @@ def translate_expression(
             string_vars=string_var_names,
         )
         _check_no_informatica_functions(transformed)
+        # The default copy also resets parent links, which the boolean rules read.
         rendered = transformed.sql(
             dialect=target_write_dialect(dialect),
             comments=False,

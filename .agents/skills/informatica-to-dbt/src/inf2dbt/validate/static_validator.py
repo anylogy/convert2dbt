@@ -6,6 +6,7 @@ import ast
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -162,44 +163,23 @@ def _contract_type(port: Any, target_dialect: str, overrides: dict[str, str] | N
         return None
 
 
+_SQL_COMMENT_OR_STRING_RE = re.compile(
+    r"--[^\n]*|/\*.*?(?:\*/|\Z)|'(?:''|[^'])*('?)",
+    re.DOTALL,
+)
+
+
 def _strip_sql_comments_and_strings(sql: str, *, keep_strings: bool = False) -> str:
     """Strip SQL comments (and, unless keep_strings, string literal bodies) before scanning."""
-    out: list[str] = []
-    i = 0
-    n = len(sql)
-    in_single = False
-    while i < n:
-        ch = sql[i]
-        if in_single:
-            if keep_strings:
-                out.append(ch)
-            if ch == "'":
-                if i + 1 < n and sql[i + 1] == "'":
-                    if keep_strings:
-                        out.append("'")
-                    i += 2
-                    continue
-                in_single = False
-                if not keep_strings:
-                    out.append("'")
-            i += 1
-            continue
-        if ch == "'":
-            in_single = True
-            out.append("'")
-            i += 1
-        elif ch == "-" and i + 1 < n and sql[i + 1] == "-":
-            while i < n and sql[i] != "\n":
-                i += 1
-        elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
-                i += 1
-            i += 2
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
+    if keep_strings:
+        return _SQL_COMMENT_OR_STRING_RE.sub(
+            lambda m: m.group(0) if m.group(1) is not None else "",
+            sql,
+        )
+    return _SQL_COMMENT_OR_STRING_RE.sub(
+        lambda m: f"'{m.group(1)}" if m.group(1) is not None else "",
+        sql,
+    )
 
 
 _PLACEHOLDER_RE = re.compile(r"TODO\(inf2dbt\)[^\n]*", re.IGNORECASE)
@@ -635,6 +615,7 @@ def _check_sql_dialect_and_tokens(
     )
 
 
+@lru_cache(maxsize=1024)
 def _normalize_type(raw: str, dialect: str) -> tuple[str, tuple[str, ...]]:
     try:
         dt = exp.DataType.build(raw, dialect=dialect)

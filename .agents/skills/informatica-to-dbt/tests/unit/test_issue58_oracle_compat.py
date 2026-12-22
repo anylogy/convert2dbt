@@ -26,6 +26,8 @@ import oracle_harness  # noqa: E402
         ("TRUE", "1 = 1"),
         ("FALSE", "1 = 0"),
         ("(TRUE)", "(1 = 1)"),
+        ("((TRUE))", "((1 = 1))"),
+        ("(FALSE)", "(1 = 0)"),
         ("a = 1 AND TRUE", "a = 1 AND 1 = 1"),
         ("a = 1 OR FALSE", "a = 1 OR 1 = 0"),
         ("NOT TRUE", "NOT (1 = 1)"),

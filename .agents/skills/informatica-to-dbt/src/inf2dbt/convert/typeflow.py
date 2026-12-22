@@ -15,6 +15,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import lru_cache
 
 import sqlglot
 from sqlglot import exp
@@ -407,20 +408,28 @@ def _parse_dialect(dialect: str) -> str | type[sqlglot.Dialect]:
     return target_write_dialect(norm)
 
 
+@lru_cache(maxsize=1024)
+def _parse_one_cached(
+    sanitized: str,
+    read_dialect: str | type[sqlglot.Dialect],
+) -> exp.Expression:
+    return sqlglot.parse_one(sanitized, read=read_dialect)
+
+
 def _check_comparison_pair(
     left: ValueInfo,
     right: ValueInfo,
-    detail: str,
+    node: exp.Expression,
     *,
     allow_implicit: bool,
 ) -> TypeViolation | None:
     if left.is_run_id or right.is_run_id:
-        return TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail)
+        return TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80])
     if allow_implicit:
         return None
     kinds = {left.kind, right.kind}
     if kinds == {ValueType.TEXT, ValueType.NUMERIC}:
-        return TypeViolation(ViolationKind.TEXT_NUMERIC_COMPARISON, detail)
+        return TypeViolation(ViolationKind.TEXT_NUMERIC_COMPARISON, node.sql()[:80])
     return None
 
 
@@ -471,7 +480,7 @@ def evaluate_sql(
         col_map[(None, tok.lower())] = info
 
     try:
-        tree = sqlglot.parse_one(sanitized, read=_parse_dialect(dialect))
+        tree = _parse_one_cached(sanitized, _parse_dialect(dialect))
     except Exception:
         if has_raw_run_id:
             return (
@@ -611,9 +620,7 @@ def evaluate_sql(
             left = _eval(node.left)
             right = _eval(node.right)
             _record(
-                _check_comparison_pair(
-                    left, right, node.sql()[:80], allow_implicit=allow_implicit
-                )
+                _check_comparison_pair(left, right, node, allow_implicit=allow_implicit)
             )
             return ValueInfo(ValueType.BOOLEAN)
 
@@ -621,24 +628,20 @@ def evaluate_sql(
             target = _eval(node.this)
             low = _eval(node.args.get("low"))
             high = _eval(node.args.get("high"))
-            detail = node.sql()[:80]
-            _record(_check_comparison_pair(target, low, detail, allow_implicit=allow_implicit))
-            _record(_check_comparison_pair(target, high, detail, allow_implicit=allow_implicit))
-            _record(_check_comparison_pair(low, high, detail, allow_implicit=allow_implicit))
+            _record(_check_comparison_pair(target, low, node, allow_implicit=allow_implicit))
+            _record(_check_comparison_pair(target, high, node, allow_implicit=allow_implicit))
+            _record(_check_comparison_pair(low, high, node, allow_implicit=allow_implicit))
             return ValueInfo(ValueType.BOOLEAN)
 
         if isinstance(node, exp.In):
             lhs = _eval(node.this)
-            detail = node.sql()[:80]
             if node.args.get("query") is not None:
                 _eval(node.args.get("query"))
                 if lhs.is_run_id:
-                    _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail))
+                    _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80]))
             for item in node.expressions:
                 rhs = _eval(item)
-                _record(
-                    _check_comparison_pair(lhs, rhs, detail, allow_implicit=allow_implicit)
-                )
+                _record(_check_comparison_pair(lhs, rhs, node, allow_implicit=allow_implicit))
             return ValueInfo(ValueType.BOOLEAN)
 
         if isinstance(node, exp.Case):
@@ -651,7 +654,7 @@ def evaluate_sql(
                         _check_comparison_pair(
                             disc,
                             when_info,
-                            node.sql()[:80],
+                            node,
                             allow_implicit=allow_implicit,
                         )
                     )
@@ -675,7 +678,7 @@ def evaluate_sql(
                 search_info = _eval(rest[idx])
                 _record(
                     _check_comparison_pair(
-                        disc, search_info, node.sql()[:80], allow_implicit=allow_implicit
+                        disc, search_info, node, allow_implicit=allow_implicit
                     )
                 )
                 branch_infos.append(_eval(rest[idx + 1]))
@@ -703,21 +706,18 @@ def evaluate_sql(
             left = _eval(node.this)
             right = _eval(node.expression)
             _record(
-                _check_comparison_pair(
-                    left, right, node.sql()[:80], allow_implicit=allow_implicit
-                )
+                _check_comparison_pair(left, right, node, allow_implicit=allow_implicit)
             )
             return left
 
         if isinstance(node, exp.Greatest | exp.Least):
             items = [_eval(node.this), *(_eval(e) for e in node.expressions)]
-            detail = node.sql()[:80]
             if any(i.is_run_id for i in items):
-                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail))
+                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80]))
             elif not allow_implicit:
                 kinds = {i.kind for i in items}
                 if ValueType.TEXT in kinds and ValueType.NUMERIC in kinds:
-                    _record(TypeViolation(ViolationKind.TEXT_NUMERIC_COMPARISON, detail))
+                    _record(TypeViolation(ViolationKind.TEXT_NUMERIC_COMPARISON, node.sql()[:80]))
             return combine_branch_types(items)
 
         if isinstance(node, _NUMERIC_AGGS):
@@ -846,10 +846,9 @@ def evaluate_sql(
     def _eval_anonymous(node: exp.Anonymous) -> ValueInfo:
         fname = node.name.upper()
         arg_infos = [_eval(a) for a in node.expressions]
-        detail = node.sql()[:80]
         if fname in _ANON_EXPLICIT_NUMERIC_FUNCS:
             if arg_infos and arg_infos[0].is_run_id:
-                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail))
+                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80]))
             return ValueInfo(ValueType.NUMERIC)
         if fname in _ANON_EXPLICIT_TEMPORAL_FUNCS:
             return ValueInfo(ValueType.TEMPORAL)
@@ -860,15 +859,15 @@ def evaluate_sql(
             return ValueInfo(ValueType.TEXT)
         if fname in _ANON_NUMERIC_ONLY_FUNCS:
             if any(a.is_run_id for a in arg_infos):
-                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail))
+                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80]))
             elif not allow_implicit and any(a.kind == ValueType.TEXT for a in arg_infos):
-                _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, detail))
+                _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, node.sql()[:80]))
             return ValueInfo(ValueType.NUMERIC)
         if fname in ("ROUND", "TRUNC"):
             if any(a.is_run_id for a in arg_infos):
-                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail))
+                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80]))
             elif not allow_implicit and arg_infos and arg_infos[0].kind == ValueType.TEXT:
-                _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, detail))
+                _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, node.sql()[:80]))
             if arg_infos and arg_infos[0].kind == ValueType.TEMPORAL:
                 return ValueInfo(ValueType.TEMPORAL)
             return ValueInfo(ValueType.NUMERIC)
@@ -876,31 +875,31 @@ def evaluate_sql(
             return ValueInfo(ValueType.TEMPORAL)
         if fname in _ANON_TEMPORAL_FIRST_ARG_FUNCS:
             if not allow_implicit and arg_infos and arg_infos[0].kind == ValueType.TEXT:
-                _record(TypeViolation(ViolationKind.TEXT_IN_TEMPORAL_OP, detail))
+                _record(TypeViolation(ViolationKind.TEXT_IN_TEMPORAL_OP, node.sql()[:80]))
             if fname == "ADD_MONTHS" and len(arg_infos) >= 2:
                 if arg_infos[1].is_run_id:
-                    _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail))
+                    _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80]))
                 elif not allow_implicit and arg_infos[1].kind == ValueType.TEXT:
-                    _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, detail))
+                    _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, node.sql()[:80]))
             return ValueInfo(ValueType.TEMPORAL)
         if fname in _ANON_TEMPORAL_THIRD_ARG_FUNCS:
             if len(arg_infos) >= 2:
                 if arg_infos[1].is_run_id:
-                    _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail))
+                    _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80]))
                 elif not allow_implicit and arg_infos[1].kind == ValueType.TEXT:
-                    _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, detail))
+                    _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, node.sql()[:80]))
             if not allow_implicit and len(arg_infos) >= 3 and arg_infos[2].kind == ValueType.TEXT:
-                _record(TypeViolation(ViolationKind.TEXT_IN_TEMPORAL_OP, detail))
+                _record(TypeViolation(ViolationKind.TEXT_IN_TEMPORAL_OP, node.sql()[:80]))
             return ValueInfo(ValueType.TEMPORAL)
         if fname in ("NUMTODSINTERVAL", "NUMTOYMINTERVAL"):
             if arg_infos and arg_infos[0].is_run_id:
-                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, detail))
+                _record(TypeViolation(ViolationKind.RUN_ID_AS_NUMBER, node.sql()[:80]))
             elif not allow_implicit and arg_infos and arg_infos[0].kind == ValueType.TEXT:
-                _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, detail))
+                _record(TypeViolation(ViolationKind.TEXT_IN_NUMERIC_OP, node.sql()[:80]))
             return ValueInfo(ValueType.UNKNOWN)
         if fname == "TD_DAY_OF_YEAR":
             if not allow_implicit and arg_infos and arg_infos[0].kind == ValueType.TEXT:
-                _record(TypeViolation(ViolationKind.TEXT_IN_TEMPORAL_OP, detail))
+                _record(TypeViolation(ViolationKind.TEXT_IN_TEMPORAL_OP, node.sql()[:80]))
             return ValueInfo(ValueType.NUMERIC)
         if fname in _ANON_NUMERIC_FROM_ANY_FUNCS:
             return ValueInfo(ValueType.NUMERIC)
