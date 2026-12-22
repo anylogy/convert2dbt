@@ -1573,6 +1573,7 @@ def _ensure_run_id_var_in_project_yml(
 
 
 def _cmd_convert(args: argparse.Namespace) -> int:
+    from inf2dbt.convert.dbt_emitter import _TEMPLATES_DIR
     from inf2dbt.convert.deterministic import (
         built_relation_index,
         collect_var_values,
@@ -1585,6 +1586,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     )
     from inf2dbt.convert.expr_translator import use_run_id_var
     from inf2dbt.convert.llm_engine import resolve_ca_bundle
+    from inf2dbt.convert.result_codec import decode_result, encode_result
+    from inf2dbt.core.result_store import ResultStore, input_key, tool_fingerprint
 
     t0 = time.monotonic()
     jobs = resolve_jobs(args.jobs)
@@ -1851,6 +1854,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                         error_codes=[
                             d.code for d in resolve_diags if d.severity == ErrorSeverity.ERROR
                         ],
+                        reused=False,
                     )
                 for mapping_ir in candidates:
                     artifact_to_prop_mappings.setdefault(mapping_ir.artifact_id, set()).add(
@@ -1896,6 +1900,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     d.code for d in res.diagnostics if d.severity == ErrorSeverity.ERROR
                 ],
                 latency_ms=int(meta["latency_ms"]),
+                reused=bool(meta.get("reused", False)),
                 **extra,
             )
 
@@ -1952,14 +1957,6 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                             "prompt_hash": default_prompt_hash,
                             "packs": [],
                         }
-                shared_diags = shared_target_blockers(m_ir, shared_targets)
-                if shared_diags:
-                    res = res.model_copy(
-                        update={
-                            "diagnostics": [*res.diagnostics, *shared_diags],
-                            "status": "PARTIAL" if res.files else "FAILED",
-                        }
-                    )
             except EgressBlockedError as exc:
                 diag = exc.diagnostic
                 if diag.source_artifact in ("", "llm-gateway"):
@@ -2013,13 +2010,72 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 
             return res, meta
 
+        def _apply_blockers(
+            m_ir: MappingIR, res: ConversionResult, meta: dict[str, Any]
+        ) -> ConversionResult:
+            if meta.get("exception_type"):
+                return res
+            shared_diags = shared_target_blockers(m_ir, shared_targets)
+            if not shared_diags:
+                return res
+            return res.model_copy(
+                update={
+                    "diagnostics": [*res.diagnostics, *shared_diags],
+                    "status": "PARTIAL" if res.files else "FAILED",
+                }
+            )
+
         det_indices = [i for i, (_pi, _p, _m, is_h) in enumerate(work_items) if not is_h]
-        det_results = map_ordered(
-            _compute_one,
-            [work_items[i] for i in det_indices],
-            jobs=jobs,
+        # The engine reads mapplet files itself when none were loaded; do not reuse in that case.
+        mapplet_dir = ir_dir / "mapplets"
+        unloaded_mapplets = not mapplets and mapplet_dir.is_dir() and any(mapplet_dir.iterdir())
+        fingerprint = (
+            tool_fingerprint([Path(__file__).resolve().parent, _TEMPLATES_DIR])
+            if args.reuse_results and det_indices and not unloaded_mapplets
+            else ""
         )
-        det_by_idx = dict(zip(det_indices, det_results, strict=True))
+        store = ResultStore(dbt_dir / ".inf2dbt" / "results")
+        store_keys: dict[int, tuple[str, str]] = {}
+        det_by_idx: dict[int, tuple[ConversionResult, dict[str, Any]]] = {}
+        if fingerprint:
+            run_key = [
+                fingerprint,
+                det_engine.name,
+                args.target_dialect,
+                input_key([project_config.model_dump(mode="json")]),
+            ]
+            prop_keys: dict[int, str] = {}
+            for i in det_indices:
+                p_idx, prop, m_ir, _is_h = work_items[i]
+                if p_idx not in prop_keys:
+                    prop_keys[p_idx] = input_key([prop.model_dump(mode="json")])
+                store_keys[i] = (
+                    f"{prop.folder_name}/{prop.workflow_name}:{m_ir.artifact_id}",
+                    input_key([*run_key, prop_keys[p_idx], m_ir.model_dump(mode="json")]),
+                )
+                stored = decode_result(store.load(*store_keys[i]), m_ir.artifact_id)
+                if stored is not None:
+                    meta = {
+                        "attempt": 1,
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "latency_ms": 0,
+                        "model_name": None,
+                        "prompt_version": default_prompt_ver,
+                        "prompt_hash": default_prompt_hash,
+                        "packs": [],
+                        "reused": True,
+                    }
+                    det_by_idx[i] = (stored, meta)
+
+        to_convert = [i for i in det_indices if i not in det_by_idx]
+        converted = map_ordered(_compute_one, [work_items[i] for i in to_convert], jobs=jobs)
+        for i, (res, meta) in zip(to_convert, converted, strict=True):
+            det_by_idx[i] = (res, meta)
+            if i in store_keys and (payload := encode_result(res)) is not None:
+                store.save(*store_keys[i], payload)
+        for i, (res, meta) in det_by_idx.items():
+            det_by_idx[i] = (_apply_blockers(work_items[i][2], res, meta), meta)
 
         results_by_idx: dict[int, tuple[ConversionResult, dict[str, Any]]] = {}
         if use_parallel:
@@ -2033,11 +2089,14 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                     results_by_idx[idx] = (res, meta)
                 for idx, fut in futures.items():
                     res, meta = fut.result()
+                    res = _apply_blockers(work_items[idx][2], res, meta)
                     _log_mapping_outcome(res, meta)
                     results_by_idx[idx] = (res, meta)
         else:
             for idx, item in enumerate(work_items):
                 res, meta = det_by_idx[idx] if idx in det_by_idx else _compute_one(item)
+                if idx not in det_by_idx:
+                    res = _apply_blockers(item[2], res, meta)
                 _log_mapping_outcome(res, meta)
                 results_by_idx[idx] = (res, meta)
 
@@ -2527,6 +2586,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         ),
         "orphaned_files_count": len(orphaned_files),
         "cosmos_dags_emitted": len(all_dag_files),
+        "mappings_reused": sum(1 for meta in conversion_meta if meta.get("reused")),
         "conversions": result_rows,
     }
     if orphaned_files:
@@ -3757,6 +3817,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_convert.add_argument("--overrides", default=None, help="Optional overrides.yml file.")
     p_convert.add_argument(
         "--schema-freeze", type=_parse_bool, default=True, help="Enforce <TARGETFIELD> parity."
+    )
+    p_convert.add_argument(
+        "--reuse-results",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Convert again only mappings whose inputs changed.",
     )
     p_convert.add_argument("--force", action="store_true", help="Overwrite human-edited files.")
     p_convert.add_argument("--state-db", default=".inf2dbt/state.db", help="SQLite ledger path.")

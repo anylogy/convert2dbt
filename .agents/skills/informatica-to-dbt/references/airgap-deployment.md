@@ -121,6 +121,8 @@ What `inf2dbt` enforces:
   Even with `LLM_ALLOW_UNREDACTED_PROMPTS=1`, a prompt that contains a credential or PII shape is blocked (`INF-SEC-002`).
 - **Scrubbed diagnostics:** diagnostics, generated `TODO` comments, run logs and the state ledger carry a scrubbed excerpt of Pre/Post SQL and expressions: passwords become `<redacted>` or `<credentials-removed>`, and PII becomes `<redacted:kind>`.
   The IR files under `.inf2dbt/ir/` are a normalised copy of the export and keep its values; protect them like the export.
+- **Stored results:** `convert` keeps one JSON file per mapping under `<dbt-dir>/.inf2dbt/results` and reuses it only if the mapping, proposal, configuration, tool files and library versions are the same.
+  A damaged file is ignored, but its checksum does not stop a person or agent who can write there from forging a result; pass `--no-reuse-results` to ignore the folder.
 - **Gateway model and timeout:** configure `LLM_MODEL` (or `--llm-model`) and `LLM_TIMEOUT_SECONDS` (or `--llm-timeout`, default `120` s); pass `--concurrency N` (default `1`, sequential) only when running multi-mapping hybrid batches.
 - **Worker processes:** `convert` and `validate` accept `--jobs N` (default `min(8, available CPUs)`; `1` disables parallelism) for per-mapping deterministic conversion and per-file static validation without changing `--concurrency`.
 - **Human-edit protection in hybrid mode:** `inf2dbt convert` refuses `--force` with `--mode hybrid` when `--max-fix-attempts` is greater than `0` (default `2`).

@@ -119,6 +119,8 @@ Key security invariants enforced automatically by `odi2dbt`:
   The outbound check runs the same scanner: a prompt whose data still contains anything the redactor would mask is blocked (`ODI-SEC-002`) and nothing is sent.
 - **Scrubbed Diagnostics:** Diagnostics, generated `TODO` comments, run logs and the state ledger carry a scrubbed excerpt of mapping commands and expressions: passwords become `<redacted>` or `<credentials-removed>`, and PII becomes `<redacted:kind>`.
   The IR files under `.odi2dbt/ir/` are a normalised copy of the export and keep its values; protect them like the export.
+- **Stored results:** `convert` keeps one JSON file per mapping under `<dbt-dir>/.odi2dbt/results` and reuses it only if the mapping, proposal, configuration, tool files and library versions are the same.
+  A damaged file is ignored, but its checksum does not stop a person or agent who can write there from forging a result; pass `--no-reuse-results` to ignore the folder.
 - **Zero Telemetry:** `UV_OFFLINE=1`, `PIP_NO_INDEX=1`, `DBT_SEND_ANONYMOUS_USAGE_STATS=false`, `DBT_VERSION_CHECK=false`, `DBT_DISABLE_VERSION_CHECK=true`, and `DO_NOT_TRACK=1` keep the tooling off the network.
   `odi2dbt validate` also sets these variables for every dbt and recce subprocess.
 

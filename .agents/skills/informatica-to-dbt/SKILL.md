@@ -142,6 +142,8 @@ Exit code 0 means every mapping is `CONVERTED` with zero `ERROR` diagnostics.
 Exit code 1 means the proposal was refused (`status: REFUSED`, `INF-GEN-007`), a mapping is `PARTIAL` or `FAILED`, a file could not be written cleanly, or any `ERROR` diagnostic occurred; an uncaught CLI error also prints `error: ...` to stderr and exits 1 (argparse usage errors exit 2).
 `--packages-mode local` copies the vendored `dbt_utils`, `audit_helper` and `audit_helper_ext` into the project, so `dbt deps` needs no network.
 `--jobs` sets the worker process count for deterministic conversion and static validation (`1` disables parallelism; default is `min(8, available CPUs)`).
+`convert` reuses the stored result of a mapping when no input and no tool file changed since the last run (`--reuse-results`, on by default); anything else is converted again, and `validate` always checks every file.
+Before the final reconcile and sign-off, run `convert --no-reuse-results` once, so that no file comes from a stored result.
 A DAG whose workflow has a blocked mapping contains a guard task that fails (`INF-DAG-002`); do not deploy it until the mapping is fixed.
 Each DAG loads only a small slice of the dbt manifest, so its parse time does not grow with the estate; ephemeral models are not tasks, and staging views over sources are built once per deployment by the `inf2dbt__shared_staging` DAG (`shared_staging_dag.py`), which the other DAGs wait for in their `shared_staging_gate`.
 After every `dbt parse` of the deployed project, run `inf2dbt dag-manifests --dbt-dir <project> --airflow-dags-dir <dags>`; it writes `target/dag_manifests/` and exits 1 with the reason for each blocked group, whose DAG then refuses to import.
