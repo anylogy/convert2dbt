@@ -163,6 +163,47 @@ _DBT_VERSION_RE = re.compile(r"""^\s*version\s*:\s*['"]?([^'"#\s]+)['"]?""", re.
 
 
 @dataclass(frozen=True)
+class LicenseOverride:
+    name: str
+    version: str
+    license_spdx: str
+    source: str
+
+
+# Add an entry only after reading the license of that exact artifact; never guess.
+_LICENSE_OVERRIDES: dict[str, LicenseOverride] = {
+    "b2904c2a4228c3d44f409c8ae8e2370eb21a26f7ac2ec5446df141dde3452042": LicenseOverride(
+        name="isoduration",
+        version="20.11.0",
+        license_spdx="ISC",
+        source=(
+            "isoduration-20.11.0.dist-info/LICENSE in the wheel "
+            "(ISC text; classifier ISC License (ISCL))"
+        ),
+    ),
+    "fb6ae2fd4e7c921a165808a552060e722767cfa526f99ca5156ed2ce45a5c723": LicenseOverride(
+        name="pathspec",
+        version="1.0.4",
+        license_spdx="MPL-2.0",
+        source=(
+            "pathspec-1.0.4.dist-info/licenses/LICENSE in the wheel "
+            "(Mozilla Public License Version 2.0)"
+        ),
+    ),
+    "f2d059943d348e08955ac62dca81ed774fe2e36c3a8c9f974db08927aaa7022d": LicenseOverride(
+        name="openlineage-sql",
+        version="1.56.0",
+        license_spdx="Apache-2.0",
+        source=(
+            "https://github.com/OpenLineage/OpenLineage/blob/"
+            "e7640aec5049810e8595161dd590c88d57d1b810/LICENSE "
+            "(tag 1.56.0; the wheel declares no license)"
+        ),
+    ),
+}
+
+
+@dataclass(frozen=True)
 class ComponentEntry:
     group: str
     name: str
@@ -174,6 +215,7 @@ class ComponentEntry:
     scope: str
     license_is_spdx: bool = True
     file_count: int | None = None
+    license_source: str | None = None
 
     @property
     def bom_ref(self) -> str:
@@ -388,6 +430,18 @@ def _collect_wheel_dir(
                 raise ValueError(f"{whl_path}: missing Name or Version in METADATA")
             lic, is_spdx = _resolve_wheel_license(zf, msg, allow_unknown=allow_unknown_license)
         norm = _normalize_pypi_name(pkg_name)
+        license_source: str | None = None
+        if allow_unknown_license and lic is None:
+            override = _LICENSE_OVERRIDES.get(expected_hash)
+            if override is not None:
+                if _normalize_pypi_name(override.name) != norm or override.version != pkg_ver:
+                    raise ValueError(
+                        f"{whl_path}: license override for {expected_hash} expects "
+                        f"{override.name}=={override.version}, got {pkg_name}=={pkg_ver}"
+                    )
+                lic = override.license_spdx
+                is_spdx = _is_spdx_expression(lic)
+                license_source = override.source
         rel_artifact = whl_path.relative_to(VENDOR_DIR).as_posix()
         components.append(
             ComponentEntry(
@@ -400,6 +454,7 @@ def _collect_wheel_dir(
                 purl=f"pkg:pypi/{norm}@{pkg_ver}",
                 artifact=rel_artifact,
                 scope=scope,
+                license_source=license_source,
             )
         )
     return components
@@ -514,6 +569,8 @@ def _render_sbom_and_markdown(
         ]
         if c.file_count is not None:
             props.append({"name": "2dbt:file_count", "value": str(c.file_count)})
+        if c.license_source:
+            props.append({"name": "2dbt:license_source", "value": c.license_source})
         if c.license_spdx is None:
             props.append({"name": "2dbt:license", "value": "undetermined"})
         comp_doc: dict[str, Any] = {
@@ -623,6 +680,25 @@ def _render_sbom_and_markdown(
                 f"{c.file_count or 0} | `{c.sha256}` |"
             )
 
+    overridden = sorted(
+        (c for c in all_components if c.license_source),
+        key=lambda x: (x.name.lower(), x.version),
+    )
+    if overridden:
+        md_lines.extend(
+            [
+                "",
+                "## License Overrides",
+                "",
+                "| Package | Version | License (SPDX) | Source |",
+                "| :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for c in overridden:
+            lic_label = c.license_spdx if c.license_spdx is not None else "undetermined"
+            source = (c.license_source or "").replace("|", "\\|")
+            md_lines.append(f"| `{c.name}` | `{c.version}` | `{lic_label}` | {source} |")
+
     md_lines.append("")
     return sbom_json, "\n".join(md_lines), undetermined_names
 
@@ -719,7 +795,8 @@ def main(argv: list[str]) -> int:
                 names = ", ".join(undetermined)
                 print(
                     f"warning: license undetermined for {len(undetermined)} "
-                    f"runtime package(s): {names}",
+                    f"runtime package(s): {names}; verify the license of the exact pinned "
+                    "wheel and add an entry to _LICENSE_OVERRIDES in scripts/gen_sbom.py",
                     file=sys.stderr,
                 )
             print(f"wrote {sbom_path}")
