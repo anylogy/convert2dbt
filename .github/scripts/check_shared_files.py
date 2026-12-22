@@ -27,6 +27,7 @@ SHARED = (
     "assets/templates/shared_staging_dag.py.j2",
     "src/{pkg}/core/dag_manifests.py",
     "src/{pkg}/core/escaping.py",
+    "src/{pkg}/core/parallel.py",
     "src/{pkg}/core/redaction.py",
     "src/{pkg}/validate/jinja_allowlist.py",
     "scripts/gen_sbom.py",

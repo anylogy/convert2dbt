@@ -263,6 +263,7 @@ def validate_dbt_project_static(
     packages_mode: str = "local",
     only_files: Collection[Path] | None = None,
     airflow_dags_dir: Path | None = None,
+    jobs: int = 1,
 ) -> StaticValidationReport:
     """Run Gate 1 (static + offline render/EXPLAIN) and Gate 2 (Schema-Freeze).
 
@@ -381,24 +382,28 @@ def validate_dbt_project_static(
             is_snap = rel.parts[:1] == ("snapshots",)
             name = (snapshot_name(content) if is_snap else None) or rel.stem
             nodes_to_check.append(ModelNode(name, rel, content, is_snap))
-    blocked_units: dict[MappingUnit, list[str]] = {}
-    for node in nodes_to_check:
+    from odi2dbt.core.parallel import map_ordered
+
+    def _check_node(
+        node: ModelNode,
+    ) -> tuple[list[ConversionDiagnostic], tuple[MappingUnit, str] | None]:
+        node_diags: list[ConversionDiagnostic] = []
+        blocked: tuple[MappingUnit, str] | None = None
         path = root / node.rel
-        report.files_checked += 1
         raw = node.content
         try:
             syntax_env.parse(raw)
         except jinja2.TemplateSyntaxError as exc:
-            report.diagnostics.append(
+            node_diags.append(
                 _d("ODI-VAL-001", path, f"Jinja syntax error in '{node.rel}' line {exc.lineno}: {exc.message}")
             )
-            continue
+            return node_diags, blocked
         todos = _TODO_RE.findall(raw)
         if todos:
             unit = provenance_unit(raw)
             if unit is not None:
-                blocked_units.setdefault(unit, []).append(node.rel.as_posix())
-            report.diagnostics.append(
+                blocked = (unit, node.rel.as_posix())
+            node_diags.append(
                 _d(
                     "ODI-VAL-004",
                     path,
@@ -408,12 +413,12 @@ def validate_dbt_project_static(
             )
         leftover = find_leftover_odi_tokens(raw)
         if leftover:
-            report.diagnostics.append(
+            node_diags.append(
                 _d("ODI-VAL-001", path, f"Untranslated ODI token(s) in '{node.rel}': {', '.join(leftover[:5])}")
             )
         bad = find_forbidden_constructs(raw, local_macros=local_macros)
         if bad:
-            report.diagnostics.append(
+            node_diags.append(
                 _d(
                     "ODI-VAL-007",
                     path,
@@ -424,32 +429,32 @@ def validate_dbt_project_static(
                     "that runs SQL, changes the database or reads the environment.",
                 )
             )
-            continue
+            return node_diags, blocked
         try:
             rendered = renderer.render(raw).sql
         except DbtRenderError as exc:
-            report.diagnostics.append(
+            node_diags.append(
                 _d("ODI-VAL-006", path, f"dbt Jinja render failed for '{node.rel}': {exc}")
             )
-            continue
+            return node_diags, blocked
         try:
             statements = [s for s in sqlglot.parse(rendered, read=dialect) if s is not None]
         except (ParseError, TokenError) as exc:
-            report.diagnostics.append(
+            node_diags.append(
                 _d("ODI-VAL-001", path, f"sqlglot ({dialect}) syntax error in '{node.rel}': {clean_text(str(exc), 300)}")
             )
-            continue
+            return node_diags, blocked
         if len(statements) != 1:
-            report.diagnostics.append(
+            node_diags.append(
                 _d("ODI-VAL-001", path, f"'{node.rel}' must render to exactly one SQL statement, found {len(statements)}.")
             )
         elif not isinstance(statements[0], sqlglot.exp.Query):
-            report.diagnostics.append(
+            node_diags.append(
                 _d("ODI-VAL-001", path, f"'{node.rel}' must render to a SELECT query, found {statements[0].key.upper()}.")
             )
         if dialect == "oracle":
             if re.search(r"\bROW_NUMBER\s*\(\s*\)\s+OVER\s*\(\s*\)", rendered, re.IGNORECASE):
-                report.diagnostics.append(
+                node_diags.append(
                     _d(
                         "ODI-VAL-001",
                         path,
@@ -457,7 +462,7 @@ def validate_dbt_project_static(
                     )
                 )
             if re.search(r"\bMD5\s*\(", rendered, re.IGNORECASE):
-                report.diagnostics.append(
+                node_diags.append(
                     _d(
                         "ODI-VAL-001",
                         path,
@@ -465,13 +470,22 @@ def validate_dbt_project_static(
                     )
                 )
             if re.search(r"\bAS\s+N?VARCHAR2\s*\)", rendered, re.IGNORECASE):
-                report.diagnostics.append(
+                node_diags.append(
                     _d(
                         "ODI-VAL-001",
                         path,
                         f"Oracle 19c requires an explicit length on VARCHAR2/NVARCHAR2 inside CAST() (ORA-00906) in '{node.rel}'.",
                     )
                 )
+        return node_diags, blocked
+
+    blocked_units: dict[MappingUnit, list[str]] = {}
+    for node_diags, blocked in map_ordered(_check_node, nodes_to_check, jobs=jobs):
+        report.files_checked += 1
+        report.diagnostics.extend(node_diags)
+        if blocked is not None:
+            unit, rel_posix = blocked
+            blocked_units.setdefault(unit, []).append(rel_posix)
 
     report.diagnostics.extend(check_dag_guards(dags, blocked_units))
 

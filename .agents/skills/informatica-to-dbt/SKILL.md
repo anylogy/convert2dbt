@@ -131,7 +131,7 @@ inf2dbt convert --proposal .inf2dbt/proposals/<workflow>.yml --ir-dir .inf2dbt/i
   [--hop-run-script <path>] [--hop-run-config <name>] \
   [--airflow-dbt-project-path <path>] [--airflow-dbt-executable <path>] \
   [--airflow-profiles-yml <path>/profiles.yml] [--airflow-dbt-target <target>] \
-  --state-db .inf2dbt/state.db --format toon
+  [--jobs 8] --state-db .inf2dbt/state.db --format toon
 ```
 
 The `--airflow-dbt-project-path`, `--airflow-dbt-executable`, `--airflow-profiles-yml` and `--airflow-dbt-target` flags say where the generated DAGs find the dbt project, the dbt executable, `profiles.yml` and the target on the Airflow workers; ask the user for them and never let anyone edit the DAG files by hand ([references/airgap-deployment.md](references/airgap-deployment.md)).
@@ -141,6 +141,7 @@ The `--airflow-dbt-project-path`, `--airflow-dbt-executable`, `--airflow-profile
 Exit code 0 means every mapping is `CONVERTED` with zero `ERROR` diagnostics.
 Exit code 1 means the proposal was refused (`status: REFUSED`, `INF-GEN-007`), a mapping is `PARTIAL` or `FAILED`, a file could not be written cleanly, or any `ERROR` diagnostic occurred; an uncaught CLI error also prints `error: ...` to stderr and exits 1 (argparse usage errors exit 2).
 `--packages-mode local` copies the vendored `dbt_utils`, `audit_helper` and `audit_helper_ext` into the project, so `dbt deps` needs no network.
+`--jobs` sets the worker process count for deterministic conversion and static validation (`1` disables parallelism; default is `min(8, available CPUs)`).
 A DAG whose workflow has a blocked mapping contains a guard task that fails (`INF-DAG-002`); do not deploy it until the mapping is fixed.
 Each DAG loads only a small slice of the dbt manifest, so its parse time does not grow with the estate; ephemeral models are not tasks, and staging views over sources are built once per deployment by the `inf2dbt__shared_staging` DAG (`shared_staging_dag.py`), which the other DAGs wait for in their `shared_staging_gate`.
 After every `dbt parse` of the deployed project, run `inf2dbt dag-manifests --dbt-dir <project> --airflow-dags-dir <dags>`; it writes `target/dag_manifests/` and exits 1 with the reason for each blocked group, whose DAG then refuses to import.
@@ -164,7 +165,7 @@ inf2dbt verify-drift --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>]
   [--ir-dir .inf2dbt/ir] --format <toon|json|md>
 inf2dbt validate --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>] --ir-dir .inf2dbt/ir \
   --target-dialect <postgres|duckdb|oracle|teradata|spark|trino|tsql> --offline-stubs [--dbt-compile] [--dbt-executable <path>] \
-  [--timeout 900] [--recce] --packages-mode local --state-db .inf2dbt/state.db --format toon
+  [--timeout 900] [--recce] [--jobs 8] --packages-mode local --state-db .inf2dbt/state.db --format toon
 inf2dbt reconcile --config reconcile_config.yml --dbt-dir <dbt project dir> \
   --engine <duckdb|oracle|reladiff|audit-helper-ext> --tier all [--duckdb-path <file.duckdb>] [--oracle-dsn <dsn>] \
   [--partition-key <col>] [--partition-window <START..END>] [--partition-step <day|hour|week|month>] \
