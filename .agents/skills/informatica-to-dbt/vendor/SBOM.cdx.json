@@ -5,9 +5,9 @@
   "metadata": {
     "component": {
       "type": "application",
-      "bom-ref": "pkg:pypi/inf2dbt@0.1.0#skill",
+      "bom-ref": "pkg:pypi/inf2dbt@0.2.0rc1#skill",
       "name": "informatica-to-dbt",
-      "version": "0.1.0",
+      "version": "0.2.0rc1",
       "description": "Air-gapped Informatica PowerCenter to dbt-core v1 and Airflow/Cosmos migration toolkit.",
       "licenses": [
         {
@@ -246,15 +246,15 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/inf2dbt@0.1.0",
+      "bom-ref": "pkg:pypi/inf2dbt@0.2.0rc1",
       "name": "inf2dbt",
-      "version": "0.1.0",
+      "version": "0.2.0rc1",
       "scope": "required",
-      "purl": "pkg:pypi/inf2dbt@0.1.0",
+      "purl": "pkg:pypi/inf2dbt@0.2.0rc1",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "5fd8541e64b2f217917d8727d348b0d6a7665313c1454ac3ac3a33992a49041f"
+          "content": "69cde962f49767ae935b153af15ccf57e73889c39f728338a272bdf4e1ce5ccc"
         }
       ],
       "licenses": [
@@ -269,7 +269,7 @@
         },
         {
           "name": "2dbt:artifact",
-          "value": "wheels/inf2dbt-0.1.0-py3-none-any.whl"
+          "value": "wheels/inf2dbt-0.2.0rc1-py3-none-any.whl"
         }
       ]
     },
@@ -813,7 +813,7 @@
   ],
   "dependencies": [
     {
-      "ref": "pkg:pypi/inf2dbt@0.1.0#skill",
+      "ref": "pkg:pypi/inf2dbt@0.2.0rc1#skill",
       "dependsOn": [
         "pkg:pypi/annotated-types@0.8.0",
         "pkg:pypi/anyio@4.16.0",
@@ -822,7 +822,7 @@
         "pkg:pypi/httpcore2@2.18.0",
         "pkg:pypi/httpx2@2.18.0",
         "pkg:pypi/idna@3.21",
-        "pkg:pypi/inf2dbt@0.1.0",
+        "pkg:pypi/inf2dbt@0.2.0rc1",
         "pkg:pypi/jinja2@3.1.6",
         "pkg:pypi/jiter@0.19.0",
         "pkg:pypi/lxml@6.2.1",

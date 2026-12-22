@@ -1,7 +1,7 @@
 # convert2dbt
 
 [![CI](https://github.com/anylogy/convert2dbt/actions/workflows/ci.yml/badge.svg)](https://github.com/anylogy/convert2dbt/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-0.1.0-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-0.2.0--rc.1-blue)](VERSION)
 [![Python](https://img.shields.io/badge/python-3.12-3776AB)](.agents/skills/informatica-to-dbt/vendor/wheels/PYTHON_VERSION)
 [![dbt-core](https://img.shields.io/badge/dbt--core-1.8%20to%201.12-FF694B)](.agents/skills/informatica-to-dbt/requirements-runtime.in)
 [![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-3.4-017CEE?logo=apacheairflow)](.agents/skills/informatica-to-dbt/requirements-runtime.in)

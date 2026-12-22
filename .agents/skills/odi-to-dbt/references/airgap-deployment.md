@@ -8,7 +8,7 @@ Everything required to install, run, and self-test `odi2dbt` without internet ac
 
 | Path | Contents | Integrity Protection |
 | :--- | :--- | :--- |
-| `vendor/wheels/` | All 22 Python 3.12 (`cp312` Linux x86_64) runtime wheels including `odi2dbt-0.1.0-py3-none-any.whl` (with Jinja2 templates and YAML prompts bundled inside the wheel). | `SHA256SUMS` + `requirements.lock.txt` (`--require-hashes`) + `PYTHON_VERSION` |
+| `vendor/wheels/` | All 22 Python 3.12 (`cp312` Linux x86_64) runtime wheels including the `odi2dbt` wheel (with Jinja2 templates and YAML prompts bundled inside the wheel). | `SHA256SUMS` + `requirements.lock.txt` (`--require-hashes`) + `PYTHON_VERSION` |
 | `vendor/wheels/runtime/` (built on the build host, not in git) | The runtime stack that `requirements-runtime.lock.txt` pins: `dbt-core`, `dbt-duckdb`, `dbt-oracle`, `oracledb` (python-oracledb), Apache Airflow, `astronomer-cosmos`, and their dependencies. `built-from-sdist.txt` lists the wheels that the build host built from hash-checked sdists. | `SHA256SUMS`, `requirements-runtime.lock.txt` (`--require-hashes`) |
 | `vendor/wheels/dev/` | Offline test & lint wheels (`pytest`, `ruff`, and their dependencies) so you can run the full test suite on the air-gapped server. | `SHA256SUMS` + `requirements-dev.lock.txt` (`--require-hashes`) |
 | `vendor/dbt_packages/` | Stripped local dbt packages (`dbt_utils`, `audit_helper`, `audit_helper_ext`) referenced by generated `packages.yml` (`--packages-mode local`). | `SHA256SUMS` (every file; unlisted files fail the preflight check) |
