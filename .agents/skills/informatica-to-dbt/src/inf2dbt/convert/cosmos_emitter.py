@@ -665,8 +665,9 @@ def numeric_run_id_airflow_expr(var_name: str) -> str:
     Precedence at Airflow task render time:
     1. Explicit numeric override supplied in ``dag_run.conf[var_name]`` (for example from
        Control-M, a sequence task, or dual-run reconciliation).
-    2. Airflow's metadata DB integer ``dag_run.id`` (monotonic and unique per DAG run).
-    3. Unix timestamp seconds from ``logical_date`` when ``dag_run.id`` is absent.
+    2. Unix timestamp seconds of ``dag_run.run_after``, which Airflow 3 sets for every run and
+       keeps on a retry. ``logical_date`` can be empty, and tasks do not get the integer
+       ``dag_run.id``. Without a DAG run the template fails instead of using a made-up id.
     """
     cleaned = var_name.strip()
     if not cleaned or not _DBT_VAR_NAME_RE.match(cleaned):
@@ -677,9 +678,8 @@ def numeric_run_id_airflow_expr(var_name: str) -> str:
     return (
         "{{ "
         f"dag_run.conf.get('{cleaned}') "
-        f"if dag_run and dag_run.conf and dag_run.conf.get('{cleaned}') is not none "
-        "else (dag_run.id if dag_run and dag_run.id is not none "
-        "else (logical_date.timestamp() | int if logical_date else 0))"
+        f"if dag_run.conf and dag_run.conf.get('{cleaned}') is not none "
+        "else dag_run.run_after.timestamp() | int"
         " }}"
     )
 
