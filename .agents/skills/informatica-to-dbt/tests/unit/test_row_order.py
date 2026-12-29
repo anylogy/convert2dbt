@@ -8,6 +8,7 @@ import duckdb
 import pytest
 import sqlglot
 from pydantic import ValidationError
+from test_issue38_transformations import _c, _convert_mart, _p, _render_sql
 
 from inf2dbt.convert.expr_translator import has_todo_marker, strip_jinja_for_sqlglot
 from inf2dbt.convert.row_state import RowStateError, plan_row_state
@@ -15,7 +16,6 @@ from inf2dbt.models.config import OverridesConfig, ProjectConfig
 from inf2dbt.models.diagnostics import ConversionResult
 from inf2dbt.models.ir import MappingIR, NodeIR, PortIR
 from inf2dbt.propose.hierarchy_planner import row_order_errors
-from tests.unit.test_issue38_transformations import _c, _convert_mart, _p, _render_sql
 
 KEY = "HR/m_rows/t"
 SRC_PORTS = [
