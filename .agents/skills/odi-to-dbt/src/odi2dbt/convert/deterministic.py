@@ -975,7 +975,7 @@ class DeterministicOdiEngine:
                 "snapshot_scd2.sql.j2",
                 provenance_header=prov_header,
                 snapshot_name=snapshot_name,
-                target_schema=f"snapshots_{folder_slug}",
+                target_schema=self._cfg.overrides.snapshot_schema or f"snapshots_{folder_slug}",
                 unique_key=snp.unique_key,
                 strategy=snp.strategy,
                 check_cols=snp.check_cols,

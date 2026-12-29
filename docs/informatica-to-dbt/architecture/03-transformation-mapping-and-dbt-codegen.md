@@ -49,7 +49,7 @@ Before writing `.sql` or `.yml` files, the skill inspects the normalized `Workfl
 | **Sorter** | `SELECT DISTINCT` (if `Distinct = YES`) | Drop redundant mid-pipeline `ORDER BY`; carry sort keys into downstream window functions (`RANK`, `LAG`, `LEAD`). |
 | **Rank** | Window ranking CTE (`RANK()` / `ROW_NUMBER()`) | Use `QUALIFY` where supported or wrap in a filter CTE for dialects without `QUALIFY` (such as Oracle/PostgreSQL). |
 | **Union** | `UNION ALL` | Align column positions and explicit `CAST()` types across all input groups. |
-| **Sequence Generator** | Hash surrogate key or shared DB sequence | Never emit naive per-model `MAX(id) + ROW_NUMBER()` for reusable sequences (cross-pipeline collision hazard `SSC-EWI-INF0059`). Prefer deterministic hash surrogate keys (`dbt_utils.generate_surrogate_key([...])`) where BI permits, or bind explicitly to shared database-native sequences; emit `INF-GEN-005` whenever `REUSABLE = YES` or `CYCLE` is detected. |
+| **Sequence Generator** | `ROW_NUMBER()` after the highest number in `{{ this }}`, from the reviewed `overrides.yml` `sequences` entry | `convert/sequences.py` accepts one receiver, one target and a numeric target column that stores the number unchanged (`INF-GEN-031`). Shared, reusable or cycling sequences stay blocked: use a hash surrogate key or a shared DB sequence (`INF-GEN-005`). |
 
 ### Transformation Attribute Accounting
 
@@ -66,7 +66,7 @@ The table is the single place to review what the converter ignores.
 | **Pre SQL that truncates the target itself** | `materialized='table'` | `own_table_truncate` in `ingest/session_overrides.py` accepts one `TRUNCATE TABLE` of the target's own table and nothing else (`INF-GEN-027`); every other Pre SQL blocks. |
 | **Blocked Expression port that a model does not use** | `NULL` in that port | `convert/unused_ports.py` walks back from the model's columns and row-shaping ports, so a blocked port stops only the models that use it (`INF-GEN-029`). |
 | **Dynamic Lookup** | Intra-batch deduplication + incremental `merge` / `snapshot` | Replace mutable row-by-row cache (`NewLookupRow = 0/1/2`) with `ROW_NUMBER() OVER (PARTITION BY business_key ORDER BY event_ts DESC) = 1` followed by incremental `merge`. |
-| **Unconnected Lookup (`:LKP.*`)** | Hoisted `LEFT JOIN` CTE or scalar subquery | Hoist deterministic `:LKP.name(args)` calls into `LEFT JOIN` CTEs while preserving short-circuit `IIF(cond, :LKP..., NULL)` behavior. |
+| **Unconnected Lookup (`:LKP.*`)** | Hoisted `LEFT JOIN` CTE | `convert/unconnected_lookups.py` finds the calls of an Expression; the argument columns and the join come before the row-state CTEs, so a variable that keeps the result reads a plain column. A Lookup on the model's own target reads the `own_rows_before_run` CTE over `{{ this }}` (`INF-GEN-030`). |
 | **Stateful `LOCAL VARIABLE` ports** | Window functions (`LAG`, `LEAD`, running `SUM() OVER`) | Detect prior-row variable references (`v_prev` assigned after `v_curr`). When a reviewer recorded the input order in `overrides.yml` `row_order`, the deterministic engine writes the window functions (`convert/row_state.py`) and blocks shapes it cannot prove. Otherwise route to the hybrid LLM engine with `refactor_stateful_vars.yml` prompt and upstream Sorter keys. |
 | **Normalizer** | `UNPIVOT`, `LATERAL`, or `UNION ALL` | Lower fixed-occurrence `OCCURS > 1` groups into dialect-native SQL via `sqlglot`. |
 

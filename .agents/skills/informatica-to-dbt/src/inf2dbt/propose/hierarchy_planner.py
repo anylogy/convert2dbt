@@ -855,27 +855,49 @@ def command_override_errors(
 
 
 def needs_deterministic_engine(overrides: OverridesConfig, mapping: MappingIR) -> bool:
-    """True when a reviewer recorded a row order or an SCD Type 2 layout in the mapping.
+    """True when a reviewer recorded a row order, a sequence or an SCD Type 2 layout.
 
     Only the deterministic engine reads them, so such a mapping never goes to the LLM engine.
     """
     prefix = f"{mapping.folder_name}/{mapping.mapping_name}/"
     return any(
-        key.startswith(prefix) for key in (*overrides.row_order, *overrides.scd2_targets)
+        key.startswith(prefix)
+        for key in (*overrides.row_order, *overrides.sequences, *overrides.scd2_targets)
     )
 
 
 def row_order_errors(overrides: OverridesConfig | None, mappings: list[MappingIR]) -> list[str]:
-    """Return errors for ``row_order`` entries that match no transformation or input port."""
-    if overrides is None or not overrides.row_order:
+    """Return errors for ``row_order`` and ``sequences`` entries that match nothing."""
+    if overrides is None or not (overrides.row_order or overrides.sequences):
         return []
+    sequences = {
+        row_order_key(m.folder_name, m.mapping_name, n.instance_name): (m, n)
+        for m in mappings
+        for n in m.nodes
+        if n.node_type in ("Sequence", "Sequence Generator")
+    }
     known = {
         row_order_key(m.folder_name, m.mapping_name, n.instance_name): n
         for m in mappings
         for n in m.nodes
         if n.node_type in ("Expression", "Aggregator")
     }
-    errors: list[str] = []
+    # A target needs a row order when a Sequence Generator numbers its rows directly.
+    known |= {
+        row_order_key(m.folder_name, m.mapping_name, n.instance_name): n
+        for m, seq in sequences.values()
+        for n in m.nodes
+        if n.node_type == "Target Definition"
+        and any(
+            c.from_instance == seq.instance_name and c.to_instance == n.instance_name
+            for c in m.connectors
+        )
+    }
+    errors = [
+        f"overrides.sequences key {key!r} matched no Sequence Generator "
+        "(<FOLDER>/<mapping>/<transformation>)."
+        for key in sorted(set(overrides.sequences) - set(sequences))
+    ]
     for key, entries in sorted(overrides.row_order.items()):
         node = known.get(key)
         if node is None:
@@ -885,7 +907,9 @@ def row_order_errors(overrides: OverridesConfig | None, mappings: list[MappingIR
             )
             continue
         inputs = {
-            p.name.lower() for p in node.ports if p.port_type in ("INPUT", "INPUT/OUTPUT")
+            p.name.lower()
+            for p in node.ports
+            if p.port_type in ("INPUT", "INPUT/OUTPUT") or node.node_type == "Target Definition"
         }
         errors += [
             f"overrides.row_order[{key!r}] port {k.port!r} is not an input port."

@@ -147,9 +147,9 @@ def _mapping(**lookup_attrs: str) -> MappingIR:
 
 
 def _convert(
-    mapping: MappingIR, entry: Any, dialect: str = "oracle"
+    mapping: MappingIR, entry: Any, dialect: str = "oracle", **overrides: Any
 ) -> tuple[ConversionResult, dict[str, str]]:
-    ov = OverridesConfig(scd2_targets={KEY: entry} if entry is not None else {})
+    ov = OverridesConfig(scd2_targets={KEY: entry} if entry is not None else {}, **overrides)
     prop = plan_corpus_hierarchies([mapping], [], overrides=ov)[0]
     rewritten = apply_scd2_targets([mapping], ov)[0]
     cfg = ProjectConfig(target_dialect=dialect, overrides=ov)
@@ -178,6 +178,19 @@ def test_recorded_history_table_converts() -> None:
         assert not has_todo_marker(files[name])
         sqlglot.parse_one(strip_jinja_for_sqlglot(files[name]), read="oracle")
     assert "dbt_scd_id as CUST_KEY".lower() in view.lower()
+
+
+def test_snapshot_schema_can_be_chosen() -> None:
+    def target_schema(**overrides: Any) -> str:
+        snap = _convert(_mapping(), ENTRY, **overrides)[-1]["snp_dim_cust"]
+        return next(x for x in snap.splitlines() if "target_schema" in x).strip()
+
+    assert target_schema() == "target_schema='snapshots',"
+    assert target_schema(snapshot_schema="dwh_hist") == "target_schema='dwh_hist',"
+    assert target_schema(snapshot_schema="{{target.schema}}") == "target_schema=target.schema,"
+    for bad in ("", "a.b", "x'y", "{{ env_var('X') }}"):
+        with pytest.raises(ValidationError):
+            OverridesConfig(snapshot_schema=bad)
 
 
 def test_input_holds_one_row_per_source_row_and_view_restores_the_layout() -> None:

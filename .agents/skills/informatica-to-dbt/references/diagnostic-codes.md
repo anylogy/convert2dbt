@@ -65,6 +65,8 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `INF-GEN-027` | WARNING | The target's Pre SQL truncates the table the session loads, so the model is rebuilt on every run. |
 | `INF-GEN-028` | WARNING | An ERROR() input default skips rows with a NULL input; the model filters them out. |
 | `INF-GEN-029` | INFO | A model carries NULL in a port that cannot be converted and that no column of the model uses. |
+| `INF-GEN-030` | WARNING | An unconnected Lookup reads the rows its own target held before the run; load the existing table before the first run. |
+| `INF-GEN-031` | WARNING | Sequence Generator numbers come from the recorded next_value and the highest number in the target; they stay unique but can differ from PowerCenter's. |
 | `INF-SED-001` | INFO | Delimited flat-file Lookup scaffolded as a dbt seed under seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed. |
 | `INF-SED-002` | ERROR | Flat-file Lookup cannot be scaffolded as a dbt seed (fixed-width, VSAM, SQL override, indirect file list, unsupported delimiter/format, or missing ports); route to OFFLOAD_ETL or review. |
 | `INF-SED-003` | INFO | Existing user-supplied seed CSV preserved without overwriting. |

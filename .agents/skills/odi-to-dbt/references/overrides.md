@@ -37,6 +37,7 @@ Keys that name a component accept, from most to least specific:
 | `unmapped_column_overrides` | `{<component key>: {<COLUMN>: <ODI/SQL expression or NULL>}}` | Supplies an explicit default expression (or acknowledges `NULL` on a nullable column) for an unmapped target column (`ODI-GEN-009`). |
 | `type_overrides` | `{<component key>: {<COLUMN>: <target SQL datatype>}}` | Sets the reviewed target SQL datatype for a lossy or unconstrained ODI column type such as `TIMESTAMP WITH TIME ZONE` or unconstrained `NUMBER` on fixed-scale targets (`ODI-GEN-007`). |
 | `scd2_targets` | `{<component key>: {<role>: <column>, ...}}` | The role of every column of an SCD Type 2 target, so that a dbt snapshot keeps its history (`ODI-GEN-003`). |
+| `snapshot_schema` | A schema name, or `"{{ target.schema }}"` | The schema that holds the dbt snapshots of SCD Type 2 tables; on Oracle it is a user that must already exist, with quota and grants for the dbt user. `"{{ target.schema }}"` keeps them next to the other models, so no extra user is needed. Default: `snapshots_<folder>`. |
 | `flow_control_acknowledged` | `[<mapping>::<component>, ...]` (or `[<component>, ...]` when unique across the corpus) | Accepts that CKM `FLOW_CONTROL` rows (sent to `E$` tables in ODI) are not filtered in dbt; bare names matching multiple mappings are rejected. |
 | `run_id_var` | `<dbt_var_name>` (matching `[A-Za-z_][A-Za-z0-9_]*`) | Opt-in dbt var name carrying a numeric run id for `odiRef.getSession("SESS_NO")` (`ODI-GEN-007`). When omitted, `SESS_NO` stays `'{{ invocation_id }}'` and numeric uses fail closed. |
 
@@ -86,6 +87,7 @@ Check these points with the user, because the result differs from the ODI load (
 
 - Versions start and end at the time of the dbt snapshot run, not at a date from the source.
 - History starts empty. Load the legacy history into the snapshot table before the first run.
+- The snapshot table is in the schema that `snapshot_schema` names.
 - The surrogate key becomes the snapshot's text id (`dbt_scd_id`). Fact tables that store the old key must be rebuilt on the new one.
 - A column that ODI overwrites in place has no role. In `tracked` it adds versions the legacy table did not have; the alternative is to leave the target blocked.
 - Tests for checks on the date, flag and surrogate key columns are not generated.

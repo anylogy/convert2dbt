@@ -196,7 +196,7 @@ Mapping parameters and variables with no initial value get the PowerCenter datat
 | `$$STRING_VAR` (named in `string_vars`) | `'{{ var("string_var") \| string \| replace("'", "''") }}'` | String parameters become quoted, quote-escaped SQL literals. |
 | `SETVARIABLE($$V, expr)` | `expr` | Evaluates value in SQL; persist watermark state via dbt incremental `max()` instead of repository variables. |
 | `ERROR(msg)` | `INF-GEN-006` placeholder | Active `ERROR()` in any expression (including `ERROR('transformation error')`) rejects the row in PowerCenter and fails closed with `INF-GEN-006` + `TODO(inf2dbt)`. Ignore PowerCenter Designer's `OUTPUT`-port `DEFAULTVALUE` boilerplate; an input-port default can become a row filter (see the port DEFAULTVALUE rules below). |
-| `:LKP.name(args)` | Hoisted `LEFT JOIN` CTE | Never leave raw `:LKP.*` in emitted SQL (triggers `INF-VAL-001`). |
+| `:LKP.name(args)` | Hoisted `LEFT JOIN` CTE in an Expression; blocked elsewhere (see [transformation-matrix.md](transformation-matrix.md)) | Never leave raw `:LKP.*` in emitted SQL (triggers `INF-VAL-001`). |
 
 ### TO_INTEGER and TO_BIGINT rules
 

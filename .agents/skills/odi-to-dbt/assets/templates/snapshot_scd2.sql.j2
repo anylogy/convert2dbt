@@ -5,7 +5,7 @@
 {{ '{%' }} snapshot {{ snapshot_name }} {{ '%}' }}
 
 {{ '{{' }} config(
-    target_schema={{ target_schema | jinja_str }},
+    target_schema={% if target_schema == "{{ target.schema }}" %}target.schema{% else %}{{ target_schema | jinja_str }}{% endif %},
     unique_key={{ unique_key | jinja_list if unique_key else ("TODO(odi2dbt): ODI-GEN-003 no natural key" | jinja_str) }},
     strategy={{ strategy | jinja_str }}{% if strategy == "check" %},
     check_cols={{ check_cols | jinja_list }}{% elif updated_at %},

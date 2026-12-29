@@ -348,7 +348,7 @@ def test_corpus_never_emits_todo_marker_with_converted_status(
 ) -> None:
     results = corpus_conversion.engine_results
     checked = 0
-    saw_hhs_les_unconn_lkp = 0
+    les_lookups_of_own_target = 0
 
     for name, run in corpus_conversion.fixtures.items():
         for dialect, (_, conv) in run.convert.items():
@@ -372,12 +372,9 @@ def test_corpus_never_emits_todo_marker_with_converted_status(
                 "marker without an ERROR diagnostic"
             )
         if any(
-            code == "INF-GEN-001"
-            and sev == ErrorSeverity.ERROR.value
-            and "Unconnected lookup" in message
-            for code, sev, message in res.diagnostics
+            code == "INF-GEN-030" for code, _, _ in res.diagnostics
         ):
-            saw_hhs_les_unconn_lkp += 1
+            les_lookups_of_own_target += 1
 
     assert checked > 0
-    assert saw_hhs_les_unconn_lkp >= 8
+    assert les_lookups_of_own_target >= 8

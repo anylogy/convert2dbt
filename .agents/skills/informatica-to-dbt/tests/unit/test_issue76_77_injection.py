@@ -541,11 +541,16 @@ def test_every_template_keeps_hostile_text_inert(tmp_path: Path, idx: int) -> No
     )
     assert _render_dbt(sql, marker).sources == [(text, text)]
     sql = render_template(
-        "snapshot_model.sql.j2", snapshot_name="snp_x", unique_key=text, upstream_model=text
+        "snapshot_model.sql.j2",
+        snapshot_name="snp_x",
+        target_schema=text,
+        unique_key=text,
+        upstream_model=text,
     )
     result = _render_dbt(sql, marker)
     assert result.refs == [text]
     assert result.config["unique_key"] == text
+    assert result.config["target_schema"] == text
 
     macro = render_template(
         "mapplet_macro.sql.j2",

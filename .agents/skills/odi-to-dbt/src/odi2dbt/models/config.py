@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from odi2dbt.core.scd2 import Scd2Target
+from odi2dbt.core.scd2 import Scd2Target, check_snapshot_schema
 from odi2dbt.core.strict_yaml import load_yaml_strict, normalize_dialect
 
 _DBT_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -84,6 +84,8 @@ class OverridesConfig(BaseModel):
     scd2_targets: dict[str, Scd2Target] = Field(default_factory=dict)
     flow_control_acknowledged: list[str] = Field(default_factory=list)
     run_id_var: str | None = None
+    # Schema (on Oracle: user) that holds the dbt snapshots of SCD Type 2 targets.
+    snapshot_schema: str | None = None
 
     @field_validator("run_id_var")
     @classmethod
@@ -97,6 +99,11 @@ class OverridesConfig(BaseModel):
                 f"(matching [A-Za-z_][A-Za-z0-9_]*), got '{value}'"
             )
         return cleaned
+
+    @field_validator("snapshot_schema")
+    @classmethod
+    def _validate_snapshot_schema(cls, value: str | None) -> str | None:
+        return None if value is None else check_snapshot_schema(value)
 
     @field_validator("unmapped_column_overrides")
     @classmethod
