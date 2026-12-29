@@ -33,7 +33,7 @@ Before creating any dbt or Airflow artifacts, `odi2dbt propose` synthesizes a co
 6. **Tests & Contracts (`_<folder>__models.yml`):**
    Proposed automatically from target `SnpKey` (`PK`/`UK`/`FK`), `SnpCol.ColMandatory='1'`, and `CKM` (`FLOW_CONTROL` / `STATIC_CONTROL`) rules.
 7. **Orchestration Plan (`selectors.yml` + `airflow/dags/dag_<pkg_or_mapping>.py`):**
-   Proposed 1:1 per standalone mapping or validated single-mapping package, including any companion Airflow tasks for decoupled `LKM` offload or non-SQL package steps (`StepType='O'` / `'T'`).
+   Proposed 1:1 per mapping (or per package that runs one mapping), including any companion Airflow tasks for decoupled `LKM` offload or non-SQL package steps (`StepType='O'` / `'T'`).
 
 ### Interactive Suggest-Then-Create Workflow
 
@@ -124,7 +124,7 @@ Any other property blocks the component with `ODI-GEN-007`.
 <dbt_project>/
 ├── dbt_project.yml
 ├── packages.yml                  # Defaults to air-gapped local: vendor/dbt_packages/...
-├── selectors.yml                 # One selector per migrated ODI mapping / single-mapping package
+├── selectors.yml                 # One selector per migrated ODI mapping
 ├── macros/
 │   ├── odi_compat.sql            # Portable helper macros (e.g., date/null helpers)
 │   └── ...
@@ -147,7 +147,7 @@ Any other property blocks the component with `ODI-GEN-007`.
 
 ## Corporate OSS Apache Airflow (`astronomer-cosmos`) DAG Generation
 
-Every standalone mapping or validated single-mapping package emits one air-gapped Python DAG using `astronomer-cosmos` (`ExecutionMode.LOCAL`, `LoadMode.DBT_MANIFEST` on a per-group manifest slice, `schedule=None` for BMC Control-M external triggering).
+Every mapping (or package that runs one mapping) emits one air-gapped Python DAG using `astronomer-cosmos` (`ExecutionMode.LOCAL`, `LoadMode.DBT_MANIFEST` on a per-group manifest slice, `schedule=None` for BMC Control-M external triggering).
 The dbt project path, dbt executable, `profiles.yml` path and dbt target come from `convert --airflow-dbt-project-path --airflow-dbt-executable --airflow-profiles-yml --airflow-dbt-target` (the same flags as inf2dbt), so the DAGs deploy without hand edits.
 With `--airflow-dags-dir <dir>`, the DAG files go straight into `<dir>`, as in inf2dbt:
 
@@ -198,9 +198,18 @@ A multi-line value that skips these filters fails the render (`UnsafeTemplateVal
 
 When a single-mapping package includes non-mapping auxiliary steps (`StepType='O'` / `'T'` or decoupled `LKM` offload), or its models read a shared staging view, the emitter switches from `DbtDag` to a standard Airflow `DAG` wrapping a `DbtTaskGroup`, chaining pre-steps (`pre_extract >> dbt_group >> post_step`) strictly in `SnpStep.OkNextStep` order; the `shared_staging_gate` sensor is the entry of the mapping step.
 
+### Packages with several mappings
+
+Each mapping of the package keeps its own proposal, approval, models and DAG, so a blocked mapping does not block the review of the others.
+`convert/package_dag.py` adds `dag_package_<package>.py`, which has one task per package step: a `TriggerDagRunOperator` that starts the DAG of a mapping and waits for it, or a task that fails until a person implements a variable step.
+The step order, KO branches and joins use the same wiring and gates as a package that runs one mapping (`odi_step_gates.py.j2`, included by both templates).
+The other design, one DAG with a dbt task group per mapping, was not chosen: approving or blocking one mapping would then change the DAG of all of them.
+The package DAG is written only when every mapping of the package has a DAG (`ODI-DAG-004` until then), and `validate` checks that every DAG it starts exists (`ODI-VAL-011`).
+Between steps, a mapping still reads a table that an earlier step loads through `source()`, in the schema that ODI loads; `assess` reports it (`ODI-ASM-013`), because dbt must build the earlier model in that schema.
+
 ### DAG layout at estate scale (#90)
 
-One DAG per mapping or package keeps blocked units and trigger settings apart, but a DAG that loads the manifest of the whole estate makes every DAG file parse in time proportional to the estate.
+One DAG per mapping keeps blocked units and trigger settings apart, but a DAG that loads the manifest of the whole estate makes every DAG file parse in time proportional to the estate.
 Each generated DAG therefore declares `DAG_ID` and `DBT_MANIFEST_SLICES` (the models each Cosmos group runs and the shared staging views it reads), and each group loads only its own slice: `target/dag_manifests/<dag_id>.<group_id>.<hash>.json`.
 `odi2dbt dag-manifests` writes the slices after `dbt parse`; the slicer (`core/dag_manifests.py`, the same file in both skills) reads the declarations with `ast`, never runs a DAG file, and fails closed per group (a blocked slice, which the DAG refuses at import) on an unknown or ephemeral model, a model built by two DAGs, a needed model that no DAG builds, an undeclared or held-back shared view, or a model file newer than the manifest.
 Ephemeral models are joined through and are not tasks; an ephemeral model with data tests stays as an empty task so that its tests run.

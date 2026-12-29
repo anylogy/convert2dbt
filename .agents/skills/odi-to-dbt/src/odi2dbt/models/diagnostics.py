@@ -52,7 +52,8 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
     "ODI-ING-005": (
         ErrorKind.INGESTION,
         ErrorSeverity.ERROR,
-        "Single-Mapping Package violation: package XML must contain one and only one mapping.",
+        "Package rejected: it has no mapping step, a step names a mapping that is not in the export, "
+        "or a mapping is run by several packages or with several deployment specs.",
     ),
     "ODI-ING-006": (
         ErrorKind.INGESTION,
@@ -77,7 +78,7 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
     "ODI-ANA-004": (
         ErrorKind.ANALYSIS,
         ErrorSeverity.INFO,
-        "Single-mapping package contains non-mapping auxiliary steps emitted as hooks or Airflow tasks.",
+        "Package contains non-mapping auxiliary steps, emitted as Airflow tasks that fail until implemented.",
     ),
     "ODI-PRS-001": (
         ErrorKind.PARSING,
@@ -289,6 +290,11 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         "that no DAG builds, a shared staging view that cannot be built once, or a model file "
         "newer than the manifest); fix it, run dbt parse and 'odi2dbt dag-manifests' again.",
     ),
+    "ODI-VAL-011": (
+        ErrorKind.VALIDATION,
+        ErrorSeverity.ERROR,
+        "The DAG of a package with several mappings starts a mapping DAG that does not exist.",
+    ),
     "ODI-REC-004": (
         ErrorKind.RECONCILIATION,
         ErrorSeverity.ERROR,
@@ -393,7 +399,8 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
     "ODI-ING-016": (
         ErrorKind.INGESTION,
         ErrorSeverity.ERROR,
-        "Package rejected: non-variable step (procedure, ODI tool, scenario, other) or a loop in the step flow.",
+        "Package rejected: non-variable step (procedure, ODI tool, scenario, other), a loop in the step "
+        "flow, or several entry steps in a package with several mappings.",
     ),
     "ODI-ING-017": (
         ErrorKind.INGESTION,
@@ -409,6 +416,12 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorKind.INGESTION,
         ErrorSeverity.ERROR,
         "Deployment spec bound by the package step is not in the export; physical design (KMs) not selected.",
+    ),
+    "ODI-ING-020": (
+        ErrorKind.INGESTION,
+        ErrorSeverity.INFO,
+        "Package with several mapping steps was split: one proposal and DAG for each mapping, and a "
+        "package DAG that starts them in step order.",
     ),
     "ODI-ANA-005": (
         ErrorKind.ANALYSIS,
@@ -450,6 +463,12 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorSeverity.ERROR,
         "Ingested ODI package references a mapping absent from the ingested IR corpus.",
     ),
+    "ODI-ASM-013": (
+        ErrorKind.ANALYSIS,
+        ErrorSeverity.WARNING,
+        "A mapping reads a table that an earlier step of the same package loads; dbt must build that "
+        "table in the schema that the source points to.",
+    ),
     "ODI-DAG-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.ERROR,
@@ -468,6 +487,12 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         "A shared staging or reusable-mapping model would be built by the DAGs of two mappings "
         "(it is not a view over sources that the shared staging DAG builds once, nor ephemeral); "
         "two DAGs must not build the same table, so each of these DAGs fails closed.",
+    ),
+    "ODI-DAG-004": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "The DAG of a package with several mappings was not written, because some of its mappings "
+        "are not converted yet.",
     ),
 }
 

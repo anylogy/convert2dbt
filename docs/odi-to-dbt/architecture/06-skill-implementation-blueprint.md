@@ -46,7 +46,7 @@ This document defines the Antigravity skill package layout, CLI command surface,
 │   │   └── config.py                     # ProjectConfig, OverridesConfig
 │   ├── ingest/
 │   │   ├── xml_loader.py                 # ISO8859_1 normalization, hardened lxml parser, flat Object indexer
-│   │   ├── package_guard.py              # Single-Mapping Package invariant (ODI-ING-005) & Plain Export guard (ODI-ING-006)
+│   │   ├── package_guard.py              # Package guard (ODI-ING-005, ODI-ING-016) & Plain Export guard (ODI-ING-006)
 │   │   ├── var_parser.py                 # ODI variable file (.yml/.properties/.par) + SnpVar binding resolver
 │   │   ├── exec_log_loader.py            # Step 0 SNP_SESSION / SNP_SESS_STEP dead-code pruning (ODI-ING-004)
 │   │   └── normalizer.py                 # Flat-graph -> MappingIR / PackageIR, DATASET unfolding, KM attachment
@@ -88,7 +88,7 @@ All commands support `--format toon` (mandatory for agent calls), `--format json
 
 | Command | Purpose | Key Flags |
 | :--- | :--- | :--- |
-| `odi2dbt ingest` | Parse ODI 12c XML(s), enforce Single-Mapping Package invariant (`ODI-ING-005`), resolve vars, apply `SNP_SESSION` dead-code pruning, emit IR. | `--input`, `--vars`, `--exec-logs`, `--lookback-days`, `--out-ir` |
+| `odi2dbt ingest` | Parse ODI 12c XML(s), check and split packages (`ODI-ING-005`, `ODI-ING-016`, `ODI-ING-020`), resolve vars, apply `SNP_SESSION` dead-code pruning, emit IR. | `--input`, `--vars`, `--exec-logs`, `--lookback-days`, `--out-ir` |
 | `odi2dbt assess` | Score active mappings (`LOW` to `VERY HIGH`), classify `LKM`/`IKM`/`CKM`/`JKM`, and assign migration routes. | `--ir-dir`, `--fields` |
 | `odi2dbt propose` | Suggest reviewable `dbt-core v1` model hierarchy, snapshots, CKM tests, offload tasks, and Cosmos DAG plan. | `--ir-dir`, `--mapping` / `--package`, `--overrides`, `--out-proposal` |
 | `odi2dbt inspect` | Emit compact pruned IR, KM summary, and lineage for one mapping (for human or agent-native review). | `--ir-dir`, `--mapping`, `--redact-literals` |
@@ -115,14 +115,14 @@ mappings[2]{mapping,package,folder,encoding,components,kms,activity}:
   Copy (2) of New_Mapping,New Package,ODI_DEMO,ISO-8859-1,3,IKM_Oracle_Incremental_Update,ACTIVE
 diagnostics[2]{code,severity,artifact,component,message}:
   ODI-ING-001,INFO,odi_single_mapping_join.xml,"-","Normalized non-IANA XML prolog encoding ISO8859_1 -> ISO-8859-1"
-  ODI-ING-005,ERROR,odi_pkg_multi_mapping.xml,New Package,"Package XML contains 3 non-reusable mappings (expected exactly 1); rejected."
+  ODI-ING-005,ERROR,empty_package.xml,PKG_EMPTY,"Package 'PKG_EMPTY' executes 0 mapping steps; there is nothing to convert."
 ```
 
 ## Skill Execution Protocol (`SKILL.md` Behavioral Contract)
 
 When packaged in Phase 5, `SKILL.md` enforces the exact 5-step operational runbook:
 
-1. **Ingest & Audit:** Run `uv --directory .agents/skills/odi-to-dbt run --offline --no-sync odi2dbt ingest ... --format toon`; stop and report immediately if `ODI-ING-005` (multi-mapping or 0-mapping package) or `ODI-ING-006` (Plain Export) rejects an input file.
+1. **Ingest & Audit:** Run `uv --directory .agents/skills/odi-to-dbt run --offline --no-sync odi2dbt ingest ... --format toon`; stop and report immediately if `ODI-ING-005` / `ODI-ING-016` (a package without a clear content or order) or `ODI-ING-006` (Plain Export) rejects an input file.
 2. **Assess & Route:** Run `odi2dbt assess ... --format toon` to review complexity tiers, `DORMANT` skips, and `OFFLOAD_ETL` triggers.
 3. **Propose & Pause for Approval:** Run `odi2dbt propose ... --format toon` and **present the suggested dbt hierarchy, snapshot/test plan, offload tasks, and Airflow Cosmos DAG to the user for explicit approval** before generating files; the user signs the approval request that `odi2dbt approve` writes, because `convert` accepts only a signed approval.
 4. **Convert:** Execute `odi2dbt convert` with `--schema-freeze true` and `--packages-mode local` (air-gapped default); route `HIGH`/`VERY HIGH` mappings exclusively to the allowlisted LLM gateway.
@@ -135,11 +135,11 @@ All 7 real ODI 12.2.1 XML fixtures and 3 golden CSV datasets already curated in 
 | Fixture File | Test Role | Key Assertions |
 | :--- | :--- | :--- |
 | `odi_single_mapping_join.xml` | Positive standalone mapping | Normalizes `ISO8859_1` (`ODI-ING-001`), reconstructs `DATASTORE`/`DATASET`/`JOIN` + `SnpMapExprRef` lineage, converts deterministically, parses with `sqlglot`, emits valid Cosmos DAG. |
-| `odi_pkg_single_mapping.xml` | Positive single-mapping package | Passes `ODI-ING-005` (`1 SnpPackage` -> `1 SnpStep(M)` -> `1 non-reusable SnpMapping`), proposes & emits package-named selector + Cosmos DAG. |
+| `odi_pkg_single_mapping.xml` | Positive single-mapping package | Passes the package guard (`1 SnpPackage` -> `1 SnpStep(M)` -> `1 non-reusable SnpMapping`), proposes & emits package-named selector + Cosmos DAG. |
 | `odi_reusable_mapping.xml` | Reusable mapping library | Parses `IsReusable='Y'` with `INPUTSIGNATURE` / `OUTPUTSIGNATURE` boundary components. |
-| `odi_pkg_multi_mapping.xml` | Negative guard test (Case B) | Rejected with `ODI-ING-005` (`3` non-reusable `SnpMapping` objects bundled with 1 package). |
-| `odi_adwc_sample.xml` | Negative guard test (Case A) + KM fixture | Rejected as a package export with `ODI-ING-005` (`5` mapping steps in `PKG ODI_USER DW Sample Load`); individual extracted mapping IR unit tests verify `IKM Oracle Slowly Changing Dimension` -> `dbt snapshot`, `EXPRESSION`, `FILTER`, `JOIN`, `AGGREGATE`, `DIMENSION`, `CUBE`. |
-| `odi_etl_offload_bdc.xml` | Negative guard test (Case C) + Offload fixture | Rejected as multi-package export with `ODI-ING-005` (`2` packages); extracted mapping IR unit tests verify `LKM`/`IKM SQL to Hive-HBase-File (SQOOP)` and `CKM Hive` routing (`ODI-ANA-003`). |
+| `odi_pkg_multi_mapping.xml` | Package export with extra mappings | Accepted: the package runs `1` of `3` mappings, and the other two are standalone (`ODI-ASM-011`). |
+| `odi_adwc_sample.xml` | Multi-mapping package + KM fixture | Split into its `5` mapping steps (`ODI-ING-020`) with a package DAG, plus `3` standalone mappings; covers `IKM Oracle Slowly Changing Dimension` -> `dbt snapshot`, `EXPRESSION`, `FILTER`, `JOIN`, `AGGREGATE`, `DIMENSION`, `CUBE`. |
+| `odi_etl_offload_bdc.xml` | Multi-package export + Offload fixture | One of `2` packages is rejected with `ODI-ING-016` (procedure step) with its `3` mappings, the other is split; covers `LKM`/`IKM SQL to Hive-HBase-File (SQOOP)` and `CKM Hive` routing (`ODI-ANA-003`). |
 | `odi_plain_export_mapping.xml` | Negative Plain Export test | Rejected with `ODI-ING-006` (`0` `SnpMapComp` rows). |
 | `sample_data/*.csv` | End-to-end DuckDB parity | Loads `SRC_PRODUCT.csv`, `CUSTOMER_SRC_FILE.csv`, `ORDERS_FILE.csv` into DuckDB and passes all 4 hardened reconciliation tiers (`schema`, `count`, `row`, `data`). |
 

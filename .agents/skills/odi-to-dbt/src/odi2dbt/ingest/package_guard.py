@@ -1,4 +1,4 @@
-"""Single-Mapping Package Invariant (ODI-ING-005) and Plain Export Guard (ODI-ING-006)."""
+"""Package guard (ODI-ING-005, ODI-ING-016) and Plain Export guard (ODI-ING-006)."""
 
 from __future__ import annotations
 
@@ -50,31 +50,133 @@ def _step_flow_problems(pkg_steps: list[dict[str, str]]) -> list[str]:
     return problems
 
 
+def _entry_step_problems(pkg_steps: list[dict[str, str]]) -> list[str]:
+    """Problems when the steps are not one connected flow from one entry step.
+
+    Called only for a flow without loops or unknown targets, so with one entry step every other
+    step is reachable from it.
+    """
+    targeted = {s.get(fld) for s in pkg_steps for fld in ("OkNextStep", "KoNextStep")}
+    entries = [s for s in pkg_steps if s.get("IStep") not in targeted]
+    if len(entries) == 1:
+        return []
+    names = ", ".join(s.get("StepName") or "?" for s in entries) or "none"
+    return [f"the step flow has {len(entries)} entry steps ({names}), so its order is not known"]
+
+
 @dataclass
 class GuardResult:
     accepted: bool
     export_kind: str
     diagnostics: list[ConversionDiagnostic] = field(default_factory=list)
+    # IPackage of each rejected package in a document that is accepted for its other packages.
+    rejected_package_ids: set[str] = field(default_factory=set)
+
+
+def _check_package(
+    pkg: dict[str, str],
+    pkg_steps: list[dict[str, str]],
+    mappings_by_id: dict[str, dict[str, str]],
+    mapping_ids_with_components: set[str],
+    package_names_by_mapping: dict[str, list[str]],
+    artifact: str,
+) -> ConversionDiagnostic | None:
+    """Return why one package cannot be converted, or None when it can."""
+    name = pkg.get("PackName") or "UNKNOWN_PACKAGE"
+
+    def _reject(code: str, message: str, component: str | None = None) -> ConversionDiagnostic:
+        return ConversionDiagnostic.from_code(
+            code, source_artifact=artifact, component_name=component or name, message=message
+        )
+
+    mapping_steps = [s for s in pkg_steps if (s.get("StepType") or "").upper() == "M"]
+    if not mapping_steps:
+        return _reject(
+            "ODI-ING-005", f"Package '{name}' executes 0 mapping steps; there is nothing to convert."
+        )
+
+    problems = [
+        f"step '{s.get('StepName', '?')}' has type '{s.get('StepType') or '?'}'"
+        for s in pkg_steps
+        if (s.get("StepType") or "").upper() not in {"M", *_ALLOWED_AUX_STEP_TYPES}
+    ] + _step_flow_problems(pkg_steps)
+    if len(mapping_steps) > 1:
+        ids = [s.get("IStep") for s in pkg_steps]
+        if None in ids or len(set(ids)) != len(ids):
+            problems.append("steps have a missing or repeated IStep")
+        elif not problems:
+            problems = _entry_step_problems(pkg_steps)
+    if problems:
+        return _reject(
+            "ODI-ING-016",
+            f"Package '{name}' is not convertible: {'; '.join(problems)}. Only variable "
+            "declare/refresh/set/evaluate steps without loops may sit next to the mapping steps.",
+        )
+
+    spec_by_mapping: dict[str, str | None] = {}
+    for step in mapping_steps:
+        m_id = step.get("IMapping")
+        mapping = mappings_by_id.get(m_id or "")
+        if mapping is None or m_id is None:
+            return _reject(
+                "ODI-ING-005",
+                f"Package '{name}' step '{step.get('StepName')}' references IMapping={m_id}, "
+                "which is not a non-reusable mapping in this export.",
+            )
+        if m_id not in mapping_ids_with_components:
+            return _reject(
+                "ODI-ING-006",
+                f"Mapping '{mapping.get('Name')}' inside package '{name}' has "
+                "0 SnpMapComp components; re-export using ODI SmartExport.",
+                mapping.get("Name"),
+            )
+        spec = step.get("IDeploySpec")
+        if spec_by_mapping.setdefault(m_id, spec) != spec:
+            return _reject(
+                "ODI-ING-005",
+                f"Package '{name}' runs mapping '{mapping.get('Name')}' in several steps with "
+                "different deployment specs; one dbt model cannot have two physical designs.",
+            )
+        callers = package_names_by_mapping[m_id]
+        if len(callers) > 1:
+            return _reject(
+                "ODI-ING-005",
+                f"Mapping '{mapping.get('Name')}' is run by {len(callers)} packages "
+                f"({', '.join(callers)}); a mapping can belong to one package only.",
+            )
+    return None
+
+
+def _left_out(
+    pkg_steps: list[dict[str, str]], mappings_by_id: dict[str, dict[str, str]]
+) -> str:
+    ids = dict.fromkeys(s.get("IMapping") or "" for s in pkg_steps)
+    names = [mappings_by_id[i].get("Name") or "?" for i in ids if i in mappings_by_id]
+    return ", ".join(names) or "none"
+
+
 
 
 def validate_odi_document(doc: OdiRawDocument) -> GuardResult:
     """Enforce ODI 12c export invariants before IR normalization.
 
     Rules enforced:
-    1. If the XML contains SnpPackage object(s):
-       - Must contain exactly 1 SnpPackage.
-       - That package must contain exactly 1 mapping step (SnpStep with StepType == 'M').
-       - The XML must contain exactly 1 non-reusable SnpMapping (IsReusable != 'Y').
-       - The mapping step must name that mapping (SnpStep.IMapping is required and must match).
-       - Violation emits ODI-ING-005 (ERROR) and rejects the document.
+    1. Every SnpPackage is checked on its own:
+       - It must have at least one mapping step (SnpStep with StepType == 'M'), and every mapping
+         step must name a non-reusable SnpMapping of this export (SnpStep.IMapping).
+       - A mapping belongs to one package. A package may run it in several steps, with one
+         deployment spec.
+       - Violation emits ODI-ING-005 (ERROR) and rejects the package.
        - Other steps may only be variable steps (V, VD, VR, VS, VE), and the OkNextStep/KoNextStep
-         flow must not loop or point to unknown steps; else ODI-ING-016 (ERROR) rejects it.
+         flow must not loop or point to unknown steps. With several mapping steps it must also
+         have one entry step. Else ODI-ING-016 (ERROR) rejects the package.
+       A rejected package leaves out the mappings it runs: without the package their order is
+       lost. The document is rejected when no package is left.
     2. Every non-reusable (or reusable) SnpMapping must have >= 1 SnpMapComp row.
        - 0 SnpMapComp rows indicates an incomplete ODI Plain Export -> emits ODI-ING-006 (ERROR).
     """
     artifact = doc.source_file.name
     packages = doc.get_objects("SnpPackage")
-    steps = doc.get_objects("SnpStep")
     mappings = doc.get_objects("SnpMapping")
     comps = doc.get_objects("SnpMapComp")
     existing_map_ids = {m.get("IMapping") for m in mappings if m.get("IMapping")}
@@ -92,119 +194,66 @@ def validate_odi_document(doc: OdiRawDocument) -> GuardResult:
     diags: list[ConversionDiagnostic] = []
 
     if packages:
+        mappings_by_id = {m["IMapping"]: m for m in non_reusable if m.get("IMapping")}
+        with_comps = {c["IOwnerMapping"] for c in comps if c.get("IOwnerMapping")}
+        steps_by_pkg = doc.group_by("SnpStep", "IPackage")
+        package_names_by_mapping: dict[str, list[str]] = {}
+        for pkg in packages:
+            for m_id in dict.fromkeys(
+                s.get("IMapping") for s in steps_by_pkg.get(pkg.get("IPackage") or "", [])
+            ):
+                if m_id:
+                    package_names_by_mapping.setdefault(m_id, []).append(pkg.get("PackName") or "?")
+
+        rejected: set[str] = set()
+        largest = 0
+        for pkg in packages:
+            pkg_id = pkg.get("IPackage") or ""
+            pkg_steps = steps_by_pkg.get(pkg_id, [])
+            diag = _check_package(
+                pkg, pkg_steps, mappings_by_id, with_comps, package_names_by_mapping, artifact
+            )
+            if diag is None:
+                largest = max(
+                    largest, sum((s.get("StepType") or "").upper() == "M" for s in pkg_steps)
+                )
+                continue
+            rejected.add(pkg_id)
+            if len(packages) > 1:
+                diag = diag.model_copy(
+                    update={
+                        "message": f"{diag.message} Mappings left out with this package: "
+                        f"{_left_out(pkg_steps, mappings_by_id)}."
+                    }
+                )
+            diags.append(diag)
+        if len(rejected) == len({p.get("IPackage") or "" for p in packages}):
+            return GuardResult(accepted=False, export_kind="REJECTED", diagnostics=diags)
+
+        for m in non_reusable:
+            m_id = m.get("IMapping")
+            if m_id and m_id not in package_names_by_mapping and m_id not in with_comps:
+                diags.append(
+                    ConversionDiagnostic.from_code(
+                        "ODI-ING-006",
+                        source_artifact=artifact,
+                        component_name=m.get("Name"),
+                        message=(
+                            f"Mapping '{m.get('Name')}' has 0 SnpMapComp components (incomplete "
+                            "ODI export); re-export using ODI SmartExport."
+                        ),
+                    )
+                )
+                return GuardResult(accepted=False, export_kind="REJECTED", diagnostics=diags)
+
+        kind = "SINGLE_MAPPING_PACKAGE"
         if len(packages) > 1:
-            pkg_names = ", ".join(p.get("PackName", "?") for p in packages)
-            diags.append(
-                ConversionDiagnostic.from_code(
-                    "ODI-ING-005",
-                    source_artifact=artifact,
-                    message=(
-                        f"Export contains {len(packages)} SnpPackage objects ({pkg_names}); "
-                        "each package XML must contain exactly 1 package with 1 mapping."
-                    ),
-                )
-            )
-            return GuardResult(accepted=False, export_kind="REJECTED", diagnostics=diags)
-
-        pkg = packages[0]
-        pkg_id = pkg.get("IPackage")
-        pkg_name = pkg.get("PackName") or "UNKNOWN_PACKAGE"
-        pkg_steps = [s for s in steps if s.get("IPackage") == pkg_id]
-        mapping_steps = [s for s in pkg_steps if (s.get("StepType") or "").upper() == "M"]
-
-        if len(mapping_steps) != 1:
-            step_names = ", ".join(s.get("StepName", "?") for s in mapping_steps) or "none"
-            diags.append(
-                ConversionDiagnostic.from_code(
-                    "ODI-ING-005",
-                    source_artifact=artifact,
-                    component_name=pkg_name,
-                    message=(
-                        f"Package '{pkg_name}' executes {len(mapping_steps)} mapping steps "
-                        f"({step_names}); single-mapping package invariant requires exactly 1."
-                    ),
-                )
-            )
-            return GuardResult(accepted=False, export_kind="REJECTED", diagnostics=diags)
-
-        if len(non_reusable) != 1:
-            map_names = ", ".join(m.get("Name", "?") for m in non_reusable) or "none"
-            diags.append(
-                ConversionDiagnostic.from_code(
-                    "ODI-ING-005",
-                    source_artifact=artifact,
-                    component_name=pkg_name,
-                    message=(
-                        f"Package '{pkg_name}' XML bundles {len(non_reusable)} non-reusable "
-                        f"SnpMapping objects ({map_names}); expected exactly 1."
-                    ),
-                )
-            )
-            return GuardResult(accepted=False, export_kind="REJECTED", diagnostics=diags)
-
-        bad_steps = [
-            s
-            for s in pkg_steps
-            if (s.get("StepType") or "").upper() != "M"
-            and (s.get("StepType") or "").upper() not in _ALLOWED_AUX_STEP_TYPES
-        ]
-        flow_problems = _step_flow_problems(pkg_steps)
-        if bad_steps or flow_problems:
-            details = [
-                f"step '{s.get('StepName', '?')}' has type '{s.get('StepType') or '?'}'"
-                for s in bad_steps
-            ] + flow_problems
-            diags.append(
-                ConversionDiagnostic.from_code(
-                    "ODI-ING-016",
-                    source_artifact=artifact,
-                    component_name=pkg_name,
-                    message=(
-                        f"Package '{pkg_name}' is not convertible: {'; '.join(details)}. Only variable "
-                        "declare/refresh/set/evaluate steps without loops may sit next to the mapping step."
-                    ),
-                )
-            )
-            return GuardResult(accepted=False, export_kind="REJECTED", diagnostics=diags)
-
-        step_imapping = mapping_steps[0].get("IMapping")
-        only_mapping = non_reusable[0]
-        if (
-            not step_imapping
-            or not only_mapping.get("IMapping")
-            or step_imapping != only_mapping.get("IMapping")
-        ):
-            diags.append(
-                ConversionDiagnostic.from_code(
-                    "ODI-ING-005",
-                    source_artifact=artifact,
-                    component_name=pkg_name,
-                    message=(
-                        f"Package '{pkg_name}' step '{mapping_steps[0].get('StepName')}' references "
-                        f"IMapping={step_imapping}, which does not match bundled mapping "
-                        f"'{only_mapping.get('Name')}' (IMapping={only_mapping.get('IMapping')})."
-                    ),
-                )
-            )
-            return GuardResult(accepted=False, export_kind="REJECTED", diagnostics=diags)
-
-        m_id = only_mapping.get("IMapping")
-        m_comps = [c for c in comps if c.get("IOwnerMapping") == m_id]
-        if not m_comps:
-            diags.append(
-                ConversionDiagnostic.from_code(
-                    "ODI-ING-006",
-                    source_artifact=artifact,
-                    component_name=only_mapping.get("Name"),
-                    message=(
-                        f"Mapping '{only_mapping.get('Name')}' inside package '{pkg_name}' has "
-                        "0 SnpMapComp components; re-export using ODI SmartExport."
-                    ),
-                )
-            )
-            return GuardResult(accepted=False, export_kind="REJECTED", diagnostics=diags)
-
-        return GuardResult(accepted=True, export_kind="SINGLE_MAPPING_PACKAGE", diagnostics=diags)
+            kind = "MULTI_PACKAGE"
+        elif largest > 1:
+            kind = "MULTI_MAPPING_PACKAGE"
+        return GuardResult(
+            accepted=True, export_kind=kind, diagnostics=diags, rejected_package_ids=rejected
+        )
 
     if not mappings and not reumap_defs:
         diags.append(

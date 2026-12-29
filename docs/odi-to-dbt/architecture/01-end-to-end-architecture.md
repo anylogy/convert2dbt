@@ -9,8 +9,8 @@ The skill operates as a two-phase interactive or batch loop: it first **analyzes
 
 ```mermaid
 flowchart TD
-    xml["ODI 12c XMLs (Mapping or Single-Mapping Package) + Var Files + SNP_SESSION Logs"] --> stage1["Stage 1: Ingest, Normalize ISO8859_1, Enforce 1-Mapping Package Guard, Dead-Code Audit"]
-    stage1 -->|"Multi-mapping or 0-mapping package / Plain Export"| reject["Fail Loud (ODI-ING-005 / ODI-ING-006)"]
+    xml["ODI 12c XMLs (Mapping or Package) + Var Files + SNP_SESSION Logs"] --> stage1["Stage 1: Ingest, Normalize ISO8859_1, Check and Split Packages, Dead-Code Audit"]
+    stage1 -->|"Package without a clear order or content / Plain Export"| reject["Fail Loud (ODI-ING-005 / 006 / 016)"]
     stage1 --> ir["Canonical Mapping, Package, and KM IR (JSON / SQLite)"]
     ir --> stage2["Stage 2: Complexity Analysis, KM Routing, and Hierarchy Proposal"]
 
@@ -38,7 +38,7 @@ flowchart TD
 ## Stage Responsibilities
 
 1. **Stage 1 - Ingest, Package Guard, and Dead-Code Audit ([02-xml-parsing-and-ir-schema.md](./02-xml-parsing-and-ir-schema.md)):**
-   Safely parse ODI 12c `<SunopsisExport>` XML bytes (normalizing non-IANA `ISO8859_1` prologs and disabling external entity resolution), reconstruct the flat repository object graph via foreign keys, enforce the **Single-Mapping Package Invariant** (`ODI-ING-005`), reject incomplete Plain Exports (`ODI-ING-006`), resolve ODI project/global variables and reusable sub-mappings, cross-reference 12-month `SNP_SESSION` execution logs to tag `DORMANT` objects, and emit normalized `MappingIR` and `PackageIR` files.
+   Safely parse ODI 12c `<SunopsisExport>` XML bytes (normalizing non-IANA `ISO8859_1` prologs and disabling external entity resolution), reconstruct the flat repository object graph via foreign keys, check each package and split it into its mappings (`ODI-ING-005`, `ODI-ING-016`, `ODI-ING-020`), reject incomplete Plain Exports (`ODI-ING-006`), resolve ODI project/global variables and reusable sub-mappings, cross-reference 12-month `SNP_SESSION` execution logs to tag `DORMANT` objects, and emit normalized `MappingIR` and `PackageIR` files.
 2. **Stage 2 - Assess, Route, and Suggest dbt Hierarchy ([02-xml-parsing-and-ir-schema.md](./02-xml-parsing-and-ir-schema.md), [03-transformation-mapping-and-dbt-codegen.md](./03-transformation-mapping-and-dbt-codegen.md)):**
    Score every active mapping (`LOW` to `VERY HIGH`), classify `LKM`/`JKM`/File/Jython transport steps for `OFFLOAD_ETL`, translate `IKM`/`CKM` semantics into proposed materializations (`table`, `incremental`, `snapshot`) and tests, and synthesize a concrete **`HierarchyProposal`** covering `staging`, `intermediate`, `marts`, `snapshots`, `macros`, and Airflow/Cosmos DAG files.
    Users (or the Antigravity agent) review and adjust overrides in `overrides.yml`; a person then approves the hierarchy with an SSH signature (`odi2dbt approve`, namespace `2dbt-approval`) before any dbt files are created.
@@ -46,7 +46,7 @@ flowchart TD
 3. **Stage 3 - Create `dbt-core v1` Models, Snapshots, and Airflow/Cosmos DAGs ([03-transformation-mapping-and-dbt-codegen.md](./03-transformation-mapping-and-dbt-codegen.md), [04-hybrid-llm-pipeline-and-validation.md](./04-hybrid-llm-pipeline-and-validation.md)):**
    Lower `LOW`/`MEDIUM` mappings deterministically via topological component lowering, `SnpMapExprRef` column resolution, and `sqlglot` AST transpilation; escalate `HIGH`/`VERY HIGH` mappings and complex ODI constructs (`TABLE_FUNCTION`, `PIVOT`, `DIMENSION`/`CUBE`, complex `odiRef` substitutions) to the air-gapped hybrid LLM engine.
    Emit both the `dbt-core v1` project tree (with air-gapped `local:` packages by default) and the corresponding Airflow + `astronomer-cosmos` DAG files.
-   There is one DAG per mapping or package; each Cosmos group loads only its own slice of the manifest, which `dag-manifests` writes after `dbt parse`, and one shared staging DAG builds the staging views over sources once per deployment ([03-transformation-mapping-and-dbt-codegen.md](./03-transformation-mapping-and-dbt-codegen.md#dag-layout-at-estate-scale-90)).
+   There is one DAG per mapping (or per package that runs one mapping), and a package that runs several mappings gets one more DAG that starts theirs in step order; each Cosmos group loads only its own slice of the manifest, which `dag-manifests` writes after `dbt parse`, and one shared staging DAG builds the staging views over sources once per deployment ([03-transformation-mapping-and-dbt-codegen.md](./03-transformation-mapping-and-dbt-codegen.md#dag-layout-at-estate-scale-90)).
 4. **Stage 4 - Validate and Auto-Fix ([04-hybrid-llm-pipeline-and-validation.md](./04-hybrid-llm-pipeline-and-validation.md)):**
    Enforce Jinja/YAML parsing, `sqlglot` target dialect parsing, the Schema-Freeze column contract, `dbt-core v1` `parse`/`compile`, Airflow DAG AST syntax, and **Recce** PR checks, with a bounded auto-fix loop (`max_fix_attempts = 2`) via the configured LLM gateway.
 5. **Stage 5 - Reconcile and Sign Off ([05-reconciliation-and-parity-testing.md](./05-reconciliation-and-parity-testing.md)):**
@@ -56,10 +56,12 @@ flowchart TD
 
 These invariants apply across every stage and are referenced (not duplicated) by downstream documents:
 
-1. **Single-Mapping Package Invariant (`single_mapping_package: true`):**
-   If an input XML file contains an ODI package (`SnpPackage`), that package **must contain one and only one mapping**.
-   Specifically, a package XML is rejected with `ODI-ING-005` (`ERROR`) if it contains multiple `SnpPackage` objects, zero mapping steps (`SnpStep` where `StepType='M'`), two or more mapping steps, or two or more non-reusable `SnpMapping` objects (`IsReusable != 'Y'`).
-   Reusable sub-mappings (`IsReusable='Y'`) invoked by that single mapping are allowed and inlined during normalization.
+1. **One Unit per Mapping, Package Order Kept:**
+   The unit of proposal, approval, conversion and reconciliation is one mapping.
+   A package that runs several mappings is split into them, and a package DAG keeps the order of the package steps.
+   A package is rejected (`ODI-ING-005`, `ODI-ING-016`) when its content or order is not certain: no mapping step, a mapping that is missing from the export, a mapping that several packages run or that runs with several deployment specs, a step that is not a mapping or a variable, a loop, or several entry steps.
+   A rejected package leaves out the mappings it runs; the other packages and mappings of the export are still converted.
+   Reusable sub-mappings (`IsReusable='Y'`) are inlined during normalization.
 2. **Strict Schema-Freeze Rule (`schema_freeze: true`):**
    Target datastore column names, logical datatypes, and row granularity must remain frozen 1:1 with legacy ODI target `SnpTable` / `SnpCol` contracts during migration waves.
    Redesigning target schemas breaks automated row-level parity validation; dimensional remodeling happens strictly after ODI cutover.

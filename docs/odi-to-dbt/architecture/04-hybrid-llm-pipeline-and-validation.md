@@ -114,12 +114,12 @@ When Gates 1-3 fail in `--mode hybrid`, `llm_engine.py` invokes `fix_dbt_errors.
 | `ODI-ING-002` | `INGESTION` | Unbound ODI variable (`#PROJECT.VAR` / `#GLOBAL.VAR`) missing from `--vars` and `SnpVar` defaults. |
 | `ODI-ING-003` | `INGESTION` | Unresolved `SnpMapRef` / `SnpFKXRef` external datastore, column, or reusable mapping reference. |
 | `ODI-ING-004` | `INGESTION` | Dormant mapping skipped via 12-month `SNP_SESSION` execution log audit (`SKIP_DORMANT`). |
-| `ODI-ING-005` | `INGESTION` | **Single-Mapping Package violation:** package XML contains `0` mappings, `>= 2` mapping steps, `>= 2` non-reusable mappings, or `>= 2` packages (fail loud). |
+| `ODI-ING-005` | `INGESTION` | Package rejected: no mapping step, a step names a mapping that is not in the export, or a mapping is run by several packages or with several deployment specs (fail loud). |
 | `ODI-ING-006` | `INGESTION` | Incomplete ODI Plain Export detected (`0` `SnpMapComp` rows); re-export using ODI SmartExport. |
 | `ODI-ANA-001` | `ANALYSIS` | Pruned IR exceeded `max_input_tokens` and was topologically chunked. |
 | `ODI-ANA-002` | `ANALYSIS` | Multiple `SnpDeploymentSpec` definitions exist; default or step-referenced spec selected. |
 | `ODI-ANA-003` | `ANALYSIS` | `FILE` datastore, cross-platform `LKM` (Sqoop/JDBC), or `JKM` CDC routed to `OFFLOAD_ETL`. |
-| `ODI-ANA-004` | `ANALYSIS` | Single-mapping package contains non-mapping auxiliary steps (`StepType='V'/'T'/'O'`) emitted as hooks or companion Airflow tasks. |
+| `ODI-ANA-004` | `ANALYSIS` | Package contains variable steps, emitted as Airflow tasks that fail until implemented. |
 | `ODI-PRS-001` | `PARSING` | `sqlglot` parse error on ODI expression, join condition, filter, or SQL override. |
 | `ODI-PRS-002` | `PARSING` | Unrecognized ODI expression function or technology-specific syntax. |
 | `ODI-PRS-003` | `PARSING` | Unresolved ODI Substitution API call (`<%=odiRef...%>`) or `TABLE_FUNCTION` requiring hybrid refinement. |

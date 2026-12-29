@@ -113,6 +113,7 @@ class PackageStepIR(BaseModel):
     name: str
     step_type: Literal["MAPPING", "VARIABLE", "PROCEDURE", "ODI_TOOL", "MODEL_CHECK", "OTHER"]
     mapping_name: str | None = None
+    mapping_folder_name: str | None = None
     deployment_spec: str | None = None
     ok_next_step: str | None = None
     ko_next_step: str | None = None
@@ -120,6 +121,14 @@ class PackageStepIR(BaseModel):
 
 
 class PackageIR(BaseModel):
+    """One ODI package.
+
+    With one mapping step, ``mapping_name`` names the mapping and the mapping's own DAG runs
+    the package steps. With several mapping steps ``multi_mapping`` is true and
+    ``mapping_name`` is empty: each mapping has its own DAG, and a package DAG starts those
+    DAGs in the order of ``steps``.
+    """
+
     ir_version: str = "1.0"
     source_file: str
     source_sha256: str
@@ -128,6 +137,7 @@ class PackageIR(BaseModel):
     global_id: str | None = None
     mapping_name: str
     mapping_folder_name: str | None = None
+    multi_mapping: bool = False
     steps: list[PackageStepIR] = Field(default_factory=list)
     aux_steps: list[PackageStepIR] = Field(default_factory=list)
 
@@ -156,6 +166,23 @@ def package_mapping_key(package: PackageIR) -> tuple[str, str]:
     """Return the folder-qualified ``(folder_lower, mapping_lower)`` key for a ``PackageIR``."""
     folder = (package.mapping_folder_name or package.folder_name or "DEFAULT").strip().lower()
     return (folder, package.mapping_name.strip().lower())
+
+
+def package_mapping_keys(package: PackageIR) -> list[tuple[str, str]]:
+    """Return the key of every mapping that ``package`` runs, in step order, once each."""
+    if not package.multi_mapping:
+        return [package_mapping_key(package)]
+    return list(
+        dict.fromkeys(
+            package_step_key(package, s) for s in package.steps if s.step_type == "MAPPING"
+        )
+    )
+
+
+def package_step_key(package: PackageIR, step: PackageStepIR) -> tuple[str, str]:
+    """Return the ``mapping_package_key`` of the mapping that a MAPPING step runs."""
+    folder = step.mapping_folder_name or package.folder_name or "DEFAULT"
+    return (folder.strip().lower(), (step.mapping_name or step.name).strip().lower())
 
 
 def mapping_package_key(mapping: MappingIR) -> tuple[str, str]:

@@ -616,7 +616,8 @@ def test_corpus_rejects_bad_file_and_continues(tmp_path: Path) -> None:
 
 def test_duplicate_artifact_ids_are_errors(tmp_path: Path) -> None:
     a = _write(tmp_path, _base(_src_tgt()), "a.xml")
-    b = _write(tmp_path, _base(_src_tgt()), "b.xml")
+    other = _obj("SnpMapAttr", IMapAttr="1004", IOwnerMapCp="105", Name="NAME")
+    b = _write(tmp_path, _base([*_src_tgt(), other]), "b.xml")
     corpus = ingest_odi_corpus([a, b])
     assert "ODI-ING-015" in _codes(corpus.diagnostics)
     assert all("ODI-ING-015" in _codes(m.ingest_diagnostics) for m in corpus.mappings)
