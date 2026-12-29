@@ -25,7 +25,7 @@ def test_convert_refuses_unapproved_proposal(
     ir_dir, proposals_dir, state_db = _ingest_and_propose(tmp_path, employees_xml_path)
     capsys.readouterr()
     rc = main(["convert", "--proposal", str(proposals_dir), "--ir-dir", str(ir_dir),
-               "--target-dialect", "postgres",
+               "--target-dialect", "duckdb",
                "--dbt-dir", str(tmp_path / "dbt"), "--state-db", str(state_db)])
     out = toon_format.decode(capsys.readouterr().out)
     assert rc == 1

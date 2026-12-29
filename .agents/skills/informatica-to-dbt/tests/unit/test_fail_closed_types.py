@@ -47,7 +47,7 @@ def _convert(
         approve_proposal_file(p, overrides=overrides)
     capsys.readouterr()
     convert = ["convert", "--proposal", str(prop), "--ir-dir", str(ir)]
-    convert += ["--target-dialect", "postgres", "--dbt-dir", str(dbt), "--mode", "deterministic"]
+    convert += ["--target-dialect", "duckdb", "--dbt-dir", str(dbt), "--mode", "deterministic"]
     rc = main([*convert, "--schema-freeze", "true", *extra, *common])
     out = toon_format.decode(capsys.readouterr().out)
     gen006 = [str(d) for d in out.get("diagnostics", []) if "INF-GEN-006" in str(d)]

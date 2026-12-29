@@ -184,7 +184,7 @@ def test_cli_convert_rejected_endpoint_never_leaks_secret_to_outputs_or_ledger(
             "--ir-dir",
             str(ir_dir),
             "--target-dialect",
-            "postgres",
+            "duckdb",
             "--dbt-dir",
             str(dbt_dir),
             "--mode",
