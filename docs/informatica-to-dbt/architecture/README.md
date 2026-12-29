@@ -14,7 +14,7 @@ This section is the single source of truth for the target runtime environment ac
 | **Orchestration Platform** | **Apache Airflow + `astronomer-cosmos`** | PowerCenter workflows and sessions map to Airflow `DbtDag` / `DbtTaskGroup` definitions (`ExecutionMode.LOCAL`); existing enterprise schedulers trigger Airflow via API/CLI for cross-system dependencies. |
 | **LLM Inference Gateway** | **OpenAI-compatible LLM gateway** (LiteLLM, vLLM, Ollama, Azure OpenAI) | All LLM-assisted refactoring and bounded auto-fix calls route exclusively to the configured `LLM_API_BASE_URL`, guarded by a fail-closed endpoint allowlist (`LLM_ALLOWED_HOSTS`). |
 | **Extraction ("E") & Non-SQL Offload** | `dlt`, self-hosted `Airbyte`, CDC, **Apache Hop** | Decouples heterogeneous database extraction and procedural/fixed-width mediation jobs from set-based dbt SQL. |
-| **SQL AST & Dialect Engine** | `sqlglot` (MIT) + `lxml` | Deterministic XML parsing, Informatica expression lowering, and SQL override transpilation to on-premises target dialects (Oracle, Teradata, Spark, PostgreSQL, Trino, DuckDB). |
+| **SQL AST & Dialect Engine** | `sqlglot` (MIT) + `lxml` | Deterministic XML parsing, Informatica expression lowering, and SQL override transpilation to Oracle (and DuckDB for local test runs). |
 | **CI & Parity Validation** | `reladiff`, `dbt-audit-helper`, `infinitelambda/dbt-audit-helper-ext`, **Recce** | 100% open-source schema, aggregate, row-hash, keyed value diff, and PR breaking-change validation. |
 
 ## Core Architectural Patterns

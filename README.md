@@ -100,7 +100,8 @@ For Informatica PowerCenter, run the matching `inf2dbt` commands against `tests/
 
 ## Target dialects and runtime requirements
 
-Both CLIs generate SQL for `oracle`, `postgres`, `teradata`, `spark`, `trino`, and `duckdb`.
+Both CLIs generate SQL for `oracle`, and for `duckdb` to run and test the result locally.
+The source of a mapping can still use another dialect, for example in a SQL override.
 Your runtime host must provide four external tools outside `vendor/wheels/`:
 
 - Python 3.12 on Linux x86_64.

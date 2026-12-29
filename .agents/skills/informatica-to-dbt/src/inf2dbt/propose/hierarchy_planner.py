@@ -9,6 +9,7 @@ from pathlib import Path
 from inf2dbt.analyze.complexity import assess_corpus
 from inf2dbt.analyze.fixed_width import split_fixed_width_sources
 from inf2dbt.analyze.graph import MappingGraph
+from inf2dbt.analyze.scd2 import apply_scd2_targets, is_dismissed, is_scd2_input
 from inf2dbt.convert.cosmos_emitter import (
     command_override_key,
     describe_legacy_schedule,
@@ -32,6 +33,7 @@ from inf2dbt.core.approval import (
     write_proposal_guarded,
 )
 from inf2dbt.core.naming import NameRegistry, stable_stem
+from inf2dbt.core.scd2 import HISTORY_TAG, INPUT_SUFFIX, INPUT_TAG, SNAPSHOT_TAG
 from inf2dbt.core.strict_yaml import load_yaml_strict, validate_override_usage
 from inf2dbt.ingest.session_overrides import (
     get_attr_ci,
@@ -121,6 +123,59 @@ def _is_scd2_target(mapping: MappingIR, target_node: NodeIR) -> bool:
         1 for pname in port_names if any(pat in pname for pat in _SCD2_COL_PATTERNS)
     )
     return matches >= 2
+
+
+def _scd2_models(
+    mapping: MappingIR,
+    target: NodeIR,
+    name: str,
+    layer: ModelLayer,
+    path: Path,
+    table_slug: str,
+    *,
+    upstream: list[str],
+    tags: list[str],
+) -> list[ProposedModel]:
+    """Return the input, snapshot and history view of a target recorded in ``scd2_targets``."""
+    input_name = f"{name}{INPUT_SUFFIX}"
+    snapshot = f"snp_{table_slug}"
+    label = target.transformation_name
+
+    def model(
+        model_name: str,
+        model_layer: ModelLayer,
+        model_path: Path,
+        materialization: Materialization,
+        refs: list[str],
+        rationale: str,
+        tag: str,
+    ) -> ProposedModel:
+        return ProposedModel(
+            model_name=model_name,
+            layer=model_layer,
+            relative_path=model_path,
+            materialization=materialization,
+            source_mapping=mapping.mapping_name,
+            upstream_refs=refs,
+            rationale=rationale,
+            target_instance=target.instance_name,
+            tags=[*tags, tag],
+        )
+
+    return [
+        model(
+            input_name, layer, path.with_name(f"{input_name}.sql"), "table", list(upstream),
+            f"Current rows for the SCD Type 2 history of {label}", INPUT_TAG,
+        ),
+        model(
+            snapshot, "snapshots", Path("snapshots") / f"{snapshot}.sql", "snapshot",
+            [input_name], f"SCD Type 2 versions of {label} (scd2_targets)", SNAPSHOT_TAG,
+        ),
+        model(
+            name, layer, path, "view", [snapshot],
+            f"SCD Type 2 history of {label} in the legacy layout", HISTORY_TAG,
+        ),
+    ]
 
 
 def _has_incremental_strategy(mapping: MappingIR) -> bool:
@@ -636,6 +691,24 @@ def plan_workflow_hierarchy(
             _claim_model(
                 mart_name, mart_path, f"mart:{mapping.artifact_id}:{effective_tgt_table.lower()}"
             )
+            if is_scd2_input(tgt):
+                seen_model_names.add(mart_name)
+                models.extend(
+                    _scd2_models(
+                        mapping, tgt, mart_name, mart_layer, mart_path, tgt_slug,
+                        upstream=mart_upstream, tags=[selector_tag, f"domain_{domain}"],
+                    )
+                )
+                for pm in models[-3:-1]:
+                    if _seen_default_models is not None:
+                        _seen_default_models.add(pm.model_name)
+                    seen_model_names.add(pm.model_name)
+                    _claim_model(
+                        pm.model_name,
+                        pm.relative_path,
+                        f"scd2:{mapping.artifact_id}:{pm.model_name}",
+                    )
+                continue
             if mart_name not in seen_model_names:
                 seen_model_names.add(mart_name)
                 direct_up = sorted(graph.incoming.get(tgt.instance_name, set()))
@@ -658,7 +731,7 @@ def plan_workflow_hierarchy(
                     )
                 )
 
-            if _is_scd2_target(mapping, tgt):
+            if _is_scd2_target(mapping, tgt) and not is_dismissed(ov, mapping, tgt):
                 snp_default = f"snp_{tgt_slug}"
                 snp_path = Path("snapshots") / f"{snp_default}.sql"
                 if _seen_default_models is not None:
@@ -781,13 +854,15 @@ def command_override_errors(
     ]
 
 
-def has_row_order(overrides: OverridesConfig, mapping: MappingIR) -> bool:
-    """True when a reviewer recorded a row order in the mapping.
+def needs_deterministic_engine(overrides: OverridesConfig, mapping: MappingIR) -> bool:
+    """True when a reviewer recorded a row order or an SCD Type 2 layout in the mapping.
 
-    Only the deterministic engine reads it, so such a mapping never goes to the LLM engine.
+    Only the deterministic engine reads them, so such a mapping never goes to the LLM engine.
     """
     prefix = f"{mapping.folder_name}/{mapping.mapping_name}/"
-    return any(key.startswith(prefix) for key in overrides.row_order)
+    return any(
+        key.startswith(prefix) for key in (*overrides.row_order, *overrides.scd2_targets)
+    )
 
 
 def row_order_errors(overrides: OverridesConfig | None, mappings: list[MappingIR]) -> list[str]:
@@ -943,7 +1018,7 @@ def plan_corpus_hierarchies(
     ``trigger_model`` and ``schedule_timezone`` are the initial ``trigger`` values of every
     proposal; the reviewer approves or edits them per proposal.
     """
-    mappings = split_fixed_width_sources(mappings, overrides)
+    mappings = apply_scd2_targets(split_fixed_width_sources(mappings, overrides), overrides)
     assessments, _ = assess_corpus(mappings)
     assessments_by_id = {a.artifact_id: a for a in assessments}
 

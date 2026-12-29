@@ -22,6 +22,7 @@ from inf2dbt.analyze.complexity import assess_corpus, estimate_pruned_tokens, su
 from inf2dbt.analyze.fixed_width import split_fixed_width_sources
 from inf2dbt.analyze.graph import detect_stateful_local_variables
 from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup
+from inf2dbt.analyze.scd2 import apply_scd2_targets
 from inf2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir, prune_mapping_ir
 from inf2dbt.convert.cosmos_emitter import (
     DEFAULT_DBT_EXECUTABLE_PATH,
@@ -94,7 +95,7 @@ from inf2dbt.core.naming import NameRegistry
 from inf2dbt.core.parallel import map_ordered, resolve_jobs
 from inf2dbt.core.redaction import operator_gate_problem
 from inf2dbt.core.strict_yaml import (
-    SUPPORTED_DIALECTS,
+    TARGET_DIALECTS,
     load_yaml_strict,
     parse_strict_bool,
     validate_override_usage,
@@ -122,9 +123,9 @@ from inf2dbt.output.formatter import OutputFormat, format_output, parse_fields, 
 from inf2dbt.propose.hierarchy_planner import (
     collect_override_targets,
     command_override_errors,
-    has_row_order,
     load_overrides,
     load_proposals,
+    needs_deterministic_engine,
     plan_corpus_hierarchies,
     proposal_target_path,
     render_proposal_markdown_tree,
@@ -1701,7 +1702,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         )
         return 1
     # After the approval check: the signed hash covers the IR as ingest wrote it.
-    mappings = split_fixed_width_sources(mappings, overrides)
+    mappings = apply_scd2_targets(split_fixed_width_sources(mappings, overrides), overrides)
     mappings_by_name = {}
     for m in mappings:
         mappings_by_name.setdefault((m.folder_name, m.mapping_name), []).append(m)
@@ -1876,7 +1877,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                         hybrid_engine is not None
                         and assessment is not None
                         and assessment.route == "HYBRID_LLM"
-                        and not has_row_order(project_config.overrides, mapping_ir)
+                        and not needs_deterministic_engine(project_config.overrides, mapping_ir)
                     )
                     work_items.append((prop_idx, prop, mapping_ir, use_hybrid))
 
@@ -3750,8 +3751,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_convert.add_argument(
         "--target-dialect",
         required=True,
-        choices=SUPPORTED_DIALECTS,
-        help=f"Target SQL dialect ({', '.join(SUPPORTED_DIALECTS)}).",
+        choices=TARGET_DIALECTS,
+        help=f"Target SQL dialect ({', '.join(TARGET_DIALECTS)}).",
     )
     p_convert.add_argument("--dbt-dir", required=True, help="Target dbt-core v1 output dir.")
     p_convert.add_argument("--airflow-dags-dir", default=None, help="Airflow DAG output dir.")
@@ -3869,8 +3870,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate.add_argument(
         "--target-dialect",
         required=True,
-        choices=SUPPORTED_DIALECTS,
-        help=f"Target SQL dialect ({', '.join(SUPPORTED_DIALECTS)}).",
+        choices=TARGET_DIALECTS,
+        help=f"Target SQL dialect ({', '.join(TARGET_DIALECTS)}).",
     )
     p_validate.add_argument(
         "--schema-freeze", type=_parse_bool, default=True, help="Enforce <TARGETFIELD> parity."

@@ -19,7 +19,9 @@ from odi2dbt.analyze.reusable import (
     shared_reusable_relative_path,
     should_use_shared_model,
 )
+from odi2dbt.analyze.scd2 import columns_with_role, scd2_input_mapping, scd_role
 from odi2dbt.core.naming import NameRegistry, stable_stem
+from odi2dbt.core.scd2 import INPUT_SUFFIX, Scd2Target
 from odi2dbt.models.config import CdcWatermarkOverride, OverridesConfig
 from odi2dbt.models.ir import (
     AttributeIR,
@@ -1016,6 +1018,50 @@ def extract_update_key(
 _extract_update_key = extract_update_key
 
 
+def scd2_entry(
+    mapping: MappingIR, target: ComponentIR, overrides: OverridesConfig
+) -> Scd2Target | None:
+    entry = _override(mapping, target, overrides.scd2_targets)
+    return entry if isinstance(entry, Scd2Target) else None
+
+
+def apply_scd2_targets(mapping: MappingIR, overrides: OverridesConfig) -> MappingIR:
+    """Apply ``scd2_targets`` to one mapping. Raise ``ValueError`` for an unusable entry."""
+    if not overrides.scd2_targets:
+        return mapping
+    return scd2_input_mapping(mapping, lambda comp: scd2_entry(mapping, comp, overrides))
+
+
+def is_scd2_history(pm: ProposedModel, snapshots: Sequence[ProposedSnapshot]) -> bool:
+    """True for the view that shows a snapshot in the legacy layout of its SCD Type 2 table."""
+    return (
+        pm.layer == "marts"
+        and pm.target_component is None
+        and any(pm.upstream_refs == [sn.snapshot_name] for sn in snapshots)
+    )
+
+
+def _scd2_load_plan(ikms: list[KnowledgeModuleIR], blockers: list[str]) -> IkmLoadPlan:
+    """Plan the snapshot input. An IKM option that changes the history load stays blocked."""
+    name = ikms[0].name if ikms else None
+    for km in ikms:
+        opts = _km_options_upper(km)
+        wrong = {
+            o: opts[o] for o in _TRUNCATE_OPTIONS if o in opts and _parse_bool_flag(opts[o]) is not False
+        }
+        wrong |= {
+            o: opts[o]
+            for o in ("INSERT", "UPDATE")
+            if o in opts and _parse_bool_flag(opts[o]) is not True
+        }
+        if wrong:
+            msg = f"{km.name} option(s) {wrong} change how the SCD Type 2 history is kept"
+            return IkmLoadPlan(
+                "table", None, ikm_name=name, option_blocker=msg, review_blockers=(*blockers, msg)
+            )
+    return IkmLoadPlan("table", None, ikm_name=name, review_blockers=tuple(blockers))
+
+
 def resolve_ikm_load_plan(
     mapping: MappingIR,
     target: ComponentIR,
@@ -1045,6 +1091,9 @@ def resolve_ikm_load_plan(
                 "and does not load them; add the target to flow_control_acknowledged after review"
             )
             break
+
+    if scd2_entry(mapping, target, overrides) is not None:
+        return _scd2_load_plan(ikms, blockers)
 
     tbl_slug = slugify(target.table_name or target.name)
     ov = _override(mapping, target, overrides.materialization_overrides) or _lookup_ci(
@@ -1256,6 +1305,7 @@ def build_hierarchy_proposal(
     from odi2dbt.convert.dialects import resolve_target_datatype
 
     ov = overrides or OverridesConfig()
+    mapping = apply_scd2_targets(mapping, ov)
     rm_index = ReusableMappingIndex(reusable_mappings)
     usage_counts = {k.upper(): v for k, v in (reusable_usage_counts or {}).items()}
     graph = build_component_graph(mapping)
@@ -1506,6 +1556,7 @@ def build_hierarchy_proposal(
 
     src_dialect = mapping_source_dialect(mapping)
     mart_models: list[ProposedModel] = []
+    history_views: list[ProposedModel] = []
     for tgt, tbl_slug, mart_name, plan in target_plans:
         mat, inc_strat, is_scd2 = plan.materialization, plan.incremental_strategy, plan.is_scd2_snapshot
         blockers = list(plan.review_blockers)
@@ -1541,10 +1592,10 @@ def build_hierarchy_proposal(
 
         if is_scd2:
             snp_name = f"snp_{mart_name}"
-            nat_keys = [a.name for a in tgt.attributes if (a.scd_behavior or "").upper() == "NATURAL_KEY"] or keys
-            check_cols = [
-                a.name for a in tgt.attributes if (a.scd_behavior or "").upper() == "ADD_ROW_ON_CHANGE"
-            ] or [a.name for a in tgt.attributes if a.name not in nat_keys]
+            nat_keys = columns_with_role(tgt, "natural_key") or keys
+            check_cols = columns_with_role(tgt, "tracked") or [
+                a.name for a in tgt.attributes if a.name not in nat_keys and scd_role(a) is None
+            ]
             snapshots.append(
                 ProposedSnapshot(
                     snapshot_name=snp_name,
@@ -1637,11 +1688,13 @@ def build_hierarchy_proposal(
             km_label = ", ".join(km_names) if km_names else "no IKM exported"
             if plan.insert_only_anti_join:
                 km_label += "; insert-only (UPDATE=false)"
+            entry = scd2_entry(mapping, tgt, ov)
+            model_name = f"{mart_name}{INPUT_SUFFIX}" if entry else mart_name
             mart_models.append(
                 ProposedModel(
                     layer="marts",
-                    model_name=mart_name,
-                    relative_path=f"models/marts/{folder_slug}/{mart_name}.sql",
+                    model_name=model_name,
+                    relative_path=f"models/marts/{folder_slug}/{model_name}.sql",
                     materialization=mat,
                     incremental_strategy=inc_strat,
                     unique_key=effective_keys,
@@ -1652,6 +1705,29 @@ def build_hierarchy_proposal(
                     rationale=f"Target {tgt.name} ({km_label})",
                 )
             )
+            if entry is not None:
+                snapshots.append(
+                    ProposedSnapshot(
+                        snapshot_name=f"snp_{mart_name}",
+                        relative_path=f"snapshots/{folder_slug}/snp_{mart_name}.sql",
+                        target_component=tgt.name,
+                        unique_key=entry.natural_key,
+                        strategy="check",
+                        check_cols=entry.tracked,
+                        upstream_ref=model_name,
+                        rationale=f"SCD Type 2 versions of {tgt.name} (scd2_targets)",
+                    )
+                )
+                history_views.append(
+                    ProposedModel(
+                        layer="marts",
+                        model_name=mart_name,
+                        relative_path=f"models/marts/{folder_slug}/{mart_name}.sql",
+                        materialization="view",
+                        upstream_refs=[f"snp_{mart_name}"],
+                        rationale=f"SCD Type 2 history of {tgt.name} in the legacy layout",
+                    )
+                )
 
     mart_by_target = {pm.target_component: pm for pm in mart_models if pm.target_component}
     snapshot_by_target = {sn.target_component: sn for sn in snapshots if sn.target_component}
@@ -1676,6 +1752,7 @@ def build_hierarchy_proposal(
         proposal_tlo = list(tlo_plan.ordered_model_names)
 
     models.extend(mart_models)
+    models.extend(history_views)
     selector_models = [m.model_name for m in models] + [s.snapshot_name for s in snapshots]
 
     is_dormant = mapping.activity_status == "DORMANT"

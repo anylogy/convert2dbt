@@ -62,6 +62,7 @@ INTERNAL_ATTRIBUTE_PREFIXES: tuple[str, ...] = (
     "connection:",
     "connection_subtype:",
     "flatfile_",
+    "scd2_",
     "command:",
 )
 

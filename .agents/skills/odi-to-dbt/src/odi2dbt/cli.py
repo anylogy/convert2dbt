@@ -88,7 +88,7 @@ from odi2dbt.core.parallel import map_ordered, resolve_jobs
 from odi2dbt.core.redaction import operator_gate_problem
 from odi2dbt.core.strict_yaml import (
     DIALECT_ALIASES,
-    SUPPORTED_DIALECTS,
+    TARGET_DIALECTS,
     DuplicateKeyError,
     ambiguous_bare_components,
     load_yaml_strict,
@@ -110,6 +110,7 @@ from odi2dbt.models.ir import CorpusManifest, MappingIR, PackageIR
 from odi2dbt.models.proposal import HierarchyProposal
 from odi2dbt.output.formatter import OutputFormat, format_output
 from odi2dbt.propose.hierarchy_planner import (
+    apply_scd2_targets,
     build_hierarchy_proposal,
     build_pkg_by_map,
     collect_known_override_targets,
@@ -202,6 +203,7 @@ def _overrides_have_entries(overrides: OverridesConfig) -> bool:
             "unique_key_overrides",
             "unmapped_column_overrides",
             "type_overrides",
+            "scd2_targets",
             "flow_control_acknowledged",
         )
     )
@@ -231,6 +233,11 @@ def _validate_overrides_against_corpus(
             known_components=known_components,
             known_variables=known_variables,
         )
+        for mapping in mappings:
+            try:
+                apply_scd2_targets(mapping, overrides)
+            except ValueError as exc:
+                errors.append(f"{exc}.")
         if errors:
             raise ValueError("Invalid overrides configuration:\n- " + "\n- ".join(errors))
     return ambiguous_fc
@@ -3865,7 +3872,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-dialect",
         required=True,
         type=_dialect_arg,
-        choices=SUPPORTED_DIALECTS,
+        choices=TARGET_DIALECTS,
         help="Target SQL dialect",
     )
     p_prop.add_argument(
@@ -3929,7 +3936,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-dialect",
         required=True,
         type=_dialect_arg,
-        choices=SUPPORTED_DIALECTS,
+        choices=TARGET_DIALECTS,
         help="Target SQL dialect",
     )
     p_conv.add_argument("--dbt-dir", required=True, help="Output dbt-core v1 project directory")
@@ -4031,7 +4038,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-dialect",
         required=True,
         type=_dialect_arg,
-        choices=SUPPORTED_DIALECTS,
+        choices=TARGET_DIALECTS,
         help="Target SQL dialect",
     )
     p_val.add_argument(

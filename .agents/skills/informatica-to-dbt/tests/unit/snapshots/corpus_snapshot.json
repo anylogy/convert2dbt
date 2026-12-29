@@ -127,7 +127,8 @@
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-002:WARNING": 4,
                 "INF-GEN-004:WARNING": 2,
-                "INF-GEN-006:ERROR": 33
+                "INF-GEN-006:ERROR": 33,
+                "INF-GEN-029:INFO": 1
               },
               "status": "PARTIAL"
             },
@@ -215,7 +216,8 @@
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-002:WARNING": 4,
                 "INF-GEN-004:WARNING": 2,
-                "INF-GEN-006:ERROR": 33
+                "INF-GEN-006:ERROR": 33,
+                "INF-GEN-029:INFO": 1
               },
               "status": "PARTIAL"
             },
@@ -776,7 +778,7 @@
               "diagnostics": {
                 "INF-GEN-001:WARNING": 5,
                 "INF-GEN-004:WARNING": 1,
-                "INF-GEN-006:ERROR": 4
+                "INF-GEN-006:ERROR": 5
               },
               "status": "PARTIAL"
             }
@@ -805,7 +807,7 @@
               "diagnostics": {
                 "INF-GEN-001:WARNING": 5,
                 "INF-GEN-004:WARNING": 1,
-                "INF-GEN-006:ERROR": 4
+                "INF-GEN-006:ERROR": 5
               },
               "status": "PARTIAL"
             }

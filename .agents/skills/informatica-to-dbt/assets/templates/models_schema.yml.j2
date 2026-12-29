@@ -24,7 +24,9 @@ models:
     columns:
 {% for col in model.columns %}
       - name: {{ col.name | dbt_yaml_name }}
+{% if col.data_type %}
         data_type: {{ col.data_type | dbt_yaml_name }}
+{% endif %}
 {% if col.tests %}
         data_tests:
 {% for t in col.tests %}

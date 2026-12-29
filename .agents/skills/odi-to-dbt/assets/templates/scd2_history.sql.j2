@@ -1,0 +1,8 @@
+{{ "{{" }} config(materialized='view'{% if tags %}, tags={{ tags | tojson }}{% endif %}) {{ "}}" }}
+
+-- SCD Type 2 history in the legacy layout. The dbt snapshot below holds the versions.
+select
+{% for proj in projections %}
+    {{ proj }}{{ "," if not loop.last else "" }}
+{% endfor %}
+from {{ "{{" }} ref({{ snapshot_name | jinja_str }}) {{ "}}" }}

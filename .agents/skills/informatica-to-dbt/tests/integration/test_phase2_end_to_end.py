@@ -32,7 +32,7 @@ def _strip_jinja(sql: str) -> str:
     return strip_jinja_for_sqlglot(re.sub(r"\{\{\s*this\s*\}\}", "this_relation", sql))
 
 
-@pytest.mark.parametrize("target_dialect", ["postgres", "duckdb"])
+@pytest.mark.parametrize("target_dialect", ["oracle", "duckdb"])
 def test_end_to_end_ingest_propose_convert_four_fixtures(
     target_dialect: str,
     tmp_path: Path,

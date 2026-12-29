@@ -9,7 +9,7 @@
 | `IKM ... Control Append` / `Insert` with all of these options `false` | `materialized='incremental'`, `append` | Option values come from the mapping's physical node, else from the KM defaults (`SnpUserExit`). |
 | `IKM ... Append` / `Insert` with no such option exported | `materialized='table'` + review blocker | `ODI-GEN-011`: never guessed. |
 | `IKM ... Merge` / `Incremental Update` / `Update` | `materialized='incremental'`, `merge` | `unique_key` from `unique_key_overrides`, then `UPDATE_KEY` (constraint name -> columns), then `KEY_INDICATOR` attributes, then the PK. `UPDATE_INDICATOR=false` -> `merge_exclude_columns`. No key -> `ODI-GEN-006`. |
-| `IKM ... Slowly Changing Dimension` | `snapshots/<folder>/snp_<target>.sql` draft | `ODI-GEN-003` ERROR: dbt history columns differ from the ODI SCD layout. |
+| `IKM ... Slowly Changing Dimension` | `snapshots/<folder>/snp_<target>.sql` draft | `ODI-GEN-003` ERROR until the column roles are recorded in `scd2_targets`; then input table, snapshot and a view in the ODI layout (`ODI-GEN-015`). |
 | No IKM, several IKMs, or an unknown IKM | `materialized='table'` + review blocker | `ODI-GEN-011`. |
 | `CKM` (`FLOW_CONTROL` / `STATIC_CONTROL`) | `models.yml` / `_sources.yml` tests + `contract.enforced` | Maps `PK`/`AK`/`UK` -> `unique`/`not_null`/`dbt_utils.unique_combination_of_columns`, `ColMandatory=1` -> `not_null`, `SnpJoin` FKs -> `relationships` (singular `tests/fk_*.sql` for composite FKs), and `SnpCond` / CKM check conditions -> `dbt_utils.expression_is_true`. `FLOW_CONTROL=true` diverts bad rows to `E$` tables in ODI: review blocker until listed in `flow_control_acknowledged`. |
 | `LKM` (`File to SQL`, `SQOOP`, `Hive-HBase`) | `offload/*.yml` + `sources.yml` | Decouples extraction ("E") via `dlt`/`Spark`/`Apache Hop` (`ODI-ANA-003`). |
@@ -32,6 +32,13 @@
 | **Blocked** | `SPLIT`, `SUBQUERY_FILTER`, `PIVOT`, `UNPIVOT`, `TABLE_FUNCTION`, and any unknown type | `ODI-GEN-007` + `TODO(odi2dbt)` placeholder; escalate to `HYBRID_LLM` or port by hand |
 | **Blocked** | `DIMENSION`, `CUBE`, `FILE` as a target | `ODI-GEN-007`: not a plain table load |
 | **Tier 3** | `FILE` | Decoupled `dlt` / `Apache Hop` offload (`ODI-ANA-003`) |
+
+## Blocked attributes that a model does not read
+
+ODI leaves an `EXPRESSION` attribute that nothing reads out of the SQL it generates.
+When such an attribute cannot be converted, the model carries `NULL` for it, with a comment and an `ODI-GEN-016` note, instead of a blocker.
+An attribute that a column, filter, join or any other component of the model reads still blocks, and so does every blocked attribute of a model that has another blocker.
+Attributes inside a reusable mapping always block.
 
 ## Component property accounting
 

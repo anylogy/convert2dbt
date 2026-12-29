@@ -23,6 +23,7 @@ from inf2dbt.convert.expr_translator import (
     map_informatica_datatype,
     normalize_dialect,
 )
+from inf2dbt.core.scd2 import INPUT_SUFFIX
 from inf2dbt.core.strict_yaml import DuplicateKeyError, load_yaml_strict
 from inf2dbt.models.diagnostics import ConversionDiagnostic, EmittedFile, ErrorSeverity
 from inf2dbt.models.ir import MappingIR
@@ -955,7 +956,8 @@ def validate_emitted_files(
                 diags.extend(
                     _check_schema_freeze_contract(parsed, type_source, rel, artifact, dialect)
                 )
-            elif mappings:
+            elif mappings and not stem.endswith(INPUT_SUFFIX):
+                # The input of an SCD Type 2 snapshot is not a legacy table.
                 diags.append(
                     _diag(
                         "INF-VAL-006",

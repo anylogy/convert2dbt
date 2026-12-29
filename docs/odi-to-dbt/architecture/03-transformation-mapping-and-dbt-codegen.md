@@ -27,6 +27,7 @@ Before creating any dbt or Airflow artifacts, `odi2dbt propose` synthesizes a co
    Materialization is derived directly from the target node's `IKM` and KM options.
 4. **Snapshots Layer (`snapshots/snp_<target_table>.sql`):**
    Proposed automatically whenever a target uses `IKM ... Slowly Changing Dimension` (`IntgType='SLOWLY_CHANGING_DIMENSION'`).
+   Once a reviewer records the column roles in `scd2_targets`, the snapshot reads `<target>__scd2_input` and the mart `<target>` is a view over the snapshot in the legacy layout.
 5. **Macros Layer (`macros/`):**
    Proposed for reusable ODI `SnpMapExpr` helper patterns, `REUSABLEMAPPING` logic shared across multiple mappings, and portable SQL macros replacing ODI substitution helpers.
 6. **Tests & Contracts (`_<folder>__models.yml`):**
@@ -48,7 +49,7 @@ Before creating any dbt or Airflow artifacts, `odi2dbt propose` synthesizes a co
 | **`IKM ... Control Append`** (`TRUNCATE=false`, `DELETE_ALL=false`) | `materialized='incremental'`, `incremental_strategy='append'` | Appends new rows; requires watermark predicate or `is_incremental()` guard (emit `ODI-GEN-006` warning if no incremental filter exists). |
 | **`IKM ... Incremental Update` / `IKM ... Merge`** | `materialized='incremental'`, `incremental_strategy='merge'` | Extracts `unique_key` from target `SnpKey` (`ConsType='PK'` / `'UK'`) or KM `UPDATE_KEY` option; emits `ODI-GEN-006` if `unique_key` cannot be determined. |
 | **No `IKM`, several `IKM`s, an unknown `IKM`, or truncate/insert options that are missing or not `true`/`false`** | `materialization: unresolved` in the proposal | The load strategy is an open decision, never a default: the proposal lists it under `Open Decisions` and in `review_blockers`, and the reviewer sets `materialization_overrides` in `overrides.yml` (or edits `materialization` in the proposal and re-approves it as `MODIFIED`); deleting the review blocker alone does not decide it. Until then, convert emits `ODI-GEN-011` (`ODI-GEN-006` for unsupported options) and a `TODO(odi2dbt)` placeholder model that loads zero rows, so `validate` fails. |
-| **`IKM ... Slowly Changing Dimension`** (`IntgType='SLOWLY_CHANGING_DIMENSION'`) | `dbt snapshot` (`snapshots/snp_<target>.sql`) | Maps ODI SCD column behaviors (`NATURAL_KEY` -> `unique_key`, `ADD_ROW_ON_CHANGE` -> `check_cols`, `START_TIMESTAMP`/`END_TIMESTAMP`/`CURRENT_RECORD_FLAG` -> snapshot metadata columns); escalates custom SCD1+SCD2 hybrid mixes to the hybrid LLM engine. |
+| **`IKM ... Slowly Changing Dimension`** (`IntgType='SLOWLY_CHANGING_DIMENSION'`) | `dbt snapshot` (`snapshots/snp_<target>.sql`) | `ODI-GEN-003` until `overrides.yml` `scd2_targets` records a role for every column. The message lists the roles in the ODI model (`ScdColType`: `NK` natural key, `IR` add row on change, `ST`/`ET` start and end, `CR` current flag, `SK` surrogate key). `analyze/scd2.py` then keeps the natural key and tracked columns as the snapshot's input. |
 | **`CKM ...`** (`FLOW_CONTROL=true` / `STATIC_CONTROL=true`) | `dbt` data tests + model `contract: {enforced: true}` | Converts `PK`/`UK` -> `unique` + `not_null`, `FK` -> `relationships`, `ColMandatory='1'` -> `not_null`, `SnpCond` -> `dbt_utils.expression_is_true` (or singular SQL test). |
 | **`LKM File to SQL` / `LKM ... SQOOP` / `LKM SQL to ...`** | `sources.yml` + `OFFLOAD_ETL` manifest | Decouples extraction into `dlt` / `Apache Hop` / Spark offload (`ODI-ANA-003`); dbt reads landed staging table via `{{ source(...) }}`. |
 | **`JKM ...` (`JOURNALIZED_DATA_ONLY=true`)** | `sources.yml` (CDC stream) + `incremental` model | Decouples CDC capture into Debezium/GoldenGate/Airbyte CDC offload (`ODI-ANA-003`) and adds `is_incremental()` watermark filter. |
@@ -74,6 +75,11 @@ Before creating any dbt or Airflow artifacts, `odi2dbt propose` synthesizes a co
 | **`SPLIT`** | Shared `int_` CTE + per-branch `WHERE <split_cond>` mart models | Each output connection point (`CpOrder`) condition becomes a dedicated downstream branch, mirroring Informatica `Router`. |
 | **`SUBQUERY_FILTER`** | `WHERE EXISTS (...)` / `WHERE col IN (SELECT ...)` | Lowers semi-join / anti-join (`NOT EXISTS`) deterministically. |
 | **`REUSABLEMAPPING`** | Ephemeral `int_` model or inline CTE | Binds `INPUTSIGNATURE` attributes to caller inputs and projects `OUTPUTSIGNATURE` attributes. |
+
+### Blocked Attributes That a Model Does Not Read
+
+An `EXPRESSION` attribute that cannot be converted blocks only the models that read it.
+`_resolve_blocked_items` in `convert/deterministic.py` decides this once all models are written; an unread attribute becomes `NULL` with `ODI-GEN-016`.
 
 ### Component Property Accounting
 

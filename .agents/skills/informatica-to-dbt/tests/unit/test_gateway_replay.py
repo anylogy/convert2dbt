@@ -172,7 +172,7 @@ def test_cli_run_continues_after_a_gateway_error(
     rc = main(
         [
             "convert", "--proposal", str(tmp_path / "prop"), "--ir-dir", str(tmp_path / "ir"),
-            "--target-dialect", "postgres",
+            "--target-dialect", "duckdb",
             "--dbt-dir", str(tmp_path / "dbt"), "--mode", "hybrid",
             "--llm-base-url", GATEWAY_URL, "--allowed-api-hosts", GATEWAY_HOST, *st,
         ]
@@ -362,7 +362,7 @@ def test_cli_concurrency_runs_hybrid_mappings_in_parallel_preserving_order(
     rc = main(
         [
             "convert", "--proposal", str(prop_dir), "--ir-dir", str(ir_dir),
-            "--target-dialect", "postgres",
+            "--target-dialect", "duckdb",
             "--dbt-dir", str(dbt_dir), "--mode", "hybrid", "--concurrency", "2",
             "--llm-base-url", GATEWAY_URL, "--allowed-api-hosts", GATEWAY_HOST,
             "--state-db", str(state_db), "--format", "json",
@@ -439,7 +439,7 @@ def test_cli_post_emit_dbt_compile_triggers_bounded_repair(
     rc = main(
         [
             "convert", "--proposal", str(prop_dir), "--ir-dir", str(ir_dir),
-            "--target-dialect", "postgres",
+            "--target-dialect", "duckdb",
             "--dbt-dir", str(dbt_dir), "--mode", "hybrid", "--max-fix-attempts", "2",
             "--llm-base-url", GATEWAY_URL, "--allowed-api-hosts", GATEWAY_HOST,
             "--state-db", str(state_db), "--format", "json",
@@ -464,7 +464,7 @@ def test_cli_invalid_concurrency_rejected(
     rc = main(
         [
             "convert", "--proposal", str(prop_dir), "--ir-dir", str(ir_dir),
-            "--target-dialect", "postgres",
+            "--target-dialect", "duckdb",
             "--dbt-dir", str(tmp_path / "dbt"), "--mode", "hybrid", "--concurrency", "0",
             "--state-db", str(tmp_path / "s.db"),
         ]

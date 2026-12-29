@@ -32,6 +32,7 @@ Recomputing the hashes by hand does not help: the signature covers them.
 | `session_variants` | `{"<FOLDER>/<mapping>": <session name>}` | Which session's overrides apply when one mapping runs in several sessions with conflicting settings (`INF-ANA-002`, `INF-GEN-023`). |
 | `row_order` | `{"<FOLDER>/<mapping>/<transformation>": [<input port> [asc \| desc], ...]}` | The order in which PowerCenter fed rows to an Expression or Aggregator (`INF-GEN-006`). See below. |
 | `fixed_width_sources` | `["<FOLDER>/<source>", ...]` | Fixed-width or COBOL source files that Oracle reads as text, so that dbt keeps the mapping logic instead of offloading it (`INF-ANA-003`). See below. |
+| `scd2_targets` | `{"<FOLDER>/<mapping>/<target instance>": {<role>: <column>, ...} \| false}` | The role of every column of an SCD Type 2 history table, so that a dbt snapshot keeps its history. `false` records that the target is not a history table. |
 | `run_id_var` | `<dbt_var_name>` (matching `[A-Za-z_][A-Za-z0-9_]*`) | Opt-in dbt var name carrying a numeric run id for `$PMWorkflowRunId` (`INF-GEN-006`). When omitted, `$PMWorkflowRunId` stays `'{{ invocation_id }}'` and numeric uses fail closed. |
 | `command_overrides` | `{"<FOLDER>/<workflow>/<task instance>": <shell command>}` | The reviewed replacement for a PowerCenter Command task (`INF-DAG-007`). Without an entry, the DAG task fails closed. |
 
@@ -87,7 +88,7 @@ Before you record an order:
 - `NULL` sorts as the highest value, like a Sorter with its default setting. Text sorts by the database's collation, which can differ from the session sort order.
 - A session with several pipeline partitions kept separate variable values per partition. The converted model uses one sequence over all rows.
 
-A mapping with a `row_order` entry is always converted by the deterministic engine, never by the LLM engine.
+A mapping with a `row_order` or `scd2_targets` entry is always converted by the deterministic engine, never by the LLM engine.
 
 ### Fixed-Width Sources (`fixed_width_sources`)
 
@@ -109,6 +110,29 @@ Check these points before you list a source:
 `propose` and `convert` stop with the reason when a listed source has `OCCURS`, packed or binary fields, an unknown code page, or is read together with another source.
 A mapping that also writes a fixed-width file stays offloaded.
 
+### SCD Type 2 Tables (`scd2_targets`)
+
+A target that looks like a history table is blocked (`INF-GEN-006`) until you record it.
+Use the key of the target instance that inserts rows for new keys, and give every column of the table one role:
+
+- `natural_key` and `tracked`: lists. A new version starts when a tracked column changes.
+- `valid_from` and `valid_to`. `open_end` is the end date of current rows, such as `2400-01-01`; leave it out when it is `NULL`.
+- `current_flag` with `current_flag_values: [<current>, <expired>]`, if the table has a flag.
+- `surrogate_key`, if the table has one.
+- `replaced_instances`: the other target instances that load the same table, for example the ones that close old rows. Their logic is dropped, because the snapshot does that work.
+
+`convert` then writes three nodes: `<table>__scd2_input` (the rows the mapping inserts into an empty table), the snapshot `snp_<table>`, and the view `<table>` with the legacy column names and order.
+
+Check these points with the user, because the result differs from the legacy load (`INF-GEN-026`):
+
+- Versions start and end at the time of the dbt snapshot run, not at a date from the source.
+- History starts empty. Load the legacy history into the snapshot table before the first run.
+- The surrogate key becomes the snapshot's text id (`dbt_scd_id`). Fact tables that store the old key must be rebuilt on the new one.
+- The input uses the logic for new keys. If the mapping calculates a changed row differently, do not record the target.
+- A column that the legacy load overwrites in place has no role. In `tracked` it adds versions the legacy table did not have; the alternative is to leave the target blocked.
+
+`propose` and `convert` stop with the reason when a column has no role, when `replaced_instances` is incomplete, or when dropped logic has side effects such as Post SQL.
+
 ## Example
 
 ```yaml
@@ -124,6 +148,16 @@ row_order:
   "HR/m_employees_load/agg_latest_salary": ["EFFECTIVE_DT", "SALARY_ID"]
 fixed_width_sources:
   - HR/EMPLOYEE_EXTRACT
+scd2_targets:
+  "HR/m_dim_employee/DIM_EMPLOYEE_INSERT":
+    natural_key: [EMPLOYEE_ID]
+    tracked: [DEPARTMENT_ID, SALARY]
+    valid_from: EFF_START_DATE
+    valid_to: EFF_END_DATE
+    current_flag: CURRENT_FLAG
+    current_flag_values: ["Y", "N"]
+    surrogate_key: EMPLOYEE_KEY
+    replaced_instances: [DIM_EMPLOYEE_CLOSE]
 run_id_var: workflow_run_id
 command_overrides:
   "HR/wf_employees_load/cmd_archive_files": "/opt/airflow/scripts/archive_hr_files.sh"
