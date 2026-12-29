@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
 import sqlglot
+from test_deterministic_duckdb import _a, _c, _compile, _mapping, _src, _tgt
 
 from odi2dbt.convert.blocking import TODO_MARKER
 from odi2dbt.convert.deterministic import DeterministicOdiEngine
 from odi2dbt.models.config import OverridesConfig, ProjectConfig
 from odi2dbt.models.ir import KnowledgeModuleIR, MappingIR
 from odi2dbt.propose.hierarchy_planner import build_hierarchy_proposal
-from tests.unit.test_deterministic_duckdb import _a, _c, _compile, _mapping, _src, _tgt
+from odi2dbt.validate.dbt_validator import find_dbt_executable
 
 ENTRY: dict[str, Any] = {
     "natural_key": ["CUST_ID"],
@@ -124,3 +127,39 @@ def test_ikm_options_that_change_the_history_stay_blocked() -> None:
     _, res, files = _convert(_scd(TRUNCATE_TARGET_TABLE="true"), ENTRY)
     assert res.status == "PARTIAL"
     assert TODO_MARKER in files["dim_cust__scd2_input"]
+
+
+def test_dbt_builds_versions_from_changed_rows(tmp_path: Path) -> None:
+    """Two real dbt runs: a changed row closes its version, an unchanged one stays as it is."""
+    dbt = find_dbt_executable()
+    assert dbt is not None, "dbt-core v1 must be installed (#4)"
+    _, _, files = _convert(_scd(), ENTRY, "duckdb")
+    project = tmp_path / "p"
+    for folder in ("models", "snapshots"):
+        (project / folder).mkdir(parents=True)
+    (project / "dbt_project.yml").write_text("name: p\nversion: '1.0'\nprofile: p\n")
+    db = tmp_path / "w.duckdb"
+    (project / "profiles.yml").write_text(
+        f"p:\n  target: t\n  outputs:\n    t: {{type: duckdb, path: '{db}'}}\n"
+    )
+    (project / "models" / "stg_srcm__cust.sql").write_text("select * from main.cust")
+    for name in ("dim_cust", "dim_cust__scd2_input"):
+        (project / "models" / f"{name}.sql").write_text(files[name])
+    (project / "snapshots" / "snp_dim_cust.sql").write_text(files["snp_dim_cust"])
+
+    def build(rows: str) -> list[tuple[Any, ...]]:
+        with duckdb.connect(str(db)) as con:
+            con.execute(f"create or replace table cust as select * from (values {rows}) t(id, city)")
+        run = subprocess.run(
+            [str(dbt), "build", "--project-dir", str(project), "--profiles-dir", str(project)],
+            capture_output=True,
+            text=True,
+        )
+        assert run.returncode == 0, run.stdout
+        with duckdb.connect(str(db)) as con:
+            return con.execute(
+                "select cust_id::int, city, current_record::int, year(end_dt) = 2400 from dim_cust order by 1, 2"
+            ).fetchall()
+
+    assert build("(1, 'oslo'), (2, 'rome')") == [(1, 'OSLO', 1, True), (2, 'ROME', 1, True)]
+    assert build("(1, 'paris'), (2, 'rome')") == [(1, 'OSLO', 0, False), (1, 'PARIS', 1, True), (2, 'ROME', 1, True)]

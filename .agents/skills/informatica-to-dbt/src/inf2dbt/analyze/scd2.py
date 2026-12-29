@@ -16,10 +16,6 @@ import json
 import re
 from collections.abc import Sequence
 
-import sqlglot
-from sqlglot import exp
-from sqlglot.errors import SqlglotError
-
 from inf2dbt.core.scd2 import layout_problems
 from inf2dbt.ingest.session_overrides import (
     collect_node_pre_post_sql,
@@ -92,6 +88,11 @@ def _table_names(mapping: MappingIR, node: NodeIR) -> set[str]:
 
 def _reads_only(sql: str, tables: set[str]) -> bool:
     """True when a lookup override reads nothing but the history table."""
+    # Imported here: every CLI command loads this module.
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
     try:
         tree = sqlglot.parse_one(sql, read="oracle")
     except SqlglotError:

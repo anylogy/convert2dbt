@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
 import sqlglot
 from pydantic import ValidationError
+from test_issue38_transformations import _c, _p, _render_sql
 
 from inf2dbt.analyze.scd2 import apply_scd2_targets
 from inf2dbt.convert.deterministic import DeterministicConversionEngine, built_relation_index
@@ -16,8 +19,8 @@ from inf2dbt.models.config import OverridesConfig, ProjectConfig
 from inf2dbt.models.diagnostics import ConversionResult
 from inf2dbt.models.ir import MappingIR, NodeIR, PortIR
 from inf2dbt.propose.hierarchy_planner import plan_corpus_hierarchies
+from inf2dbt.validate.dbt_validator import find_dbt_executable
 from inf2dbt.validate.static_validator import validate_emitted_files
-from tests.unit.test_issue38_transformations import _c, _p, _render_sql
 
 KEY = "CRM/m_dim_cust/DIM_INS"
 ENTRY: dict[str, Any] = {
@@ -264,6 +267,7 @@ def test_dropped_logic_with_side_effects_is_refused() -> None:
         {"open_end": "31/12/9999"},
         {"current_flag_values": None},
         {"current_flag_values": ["Y", "Y"]},
+        {"current_flag_values": ["{{ 1 }}", "N"]},
         {"valid_to": "END DATE"},
         {"unknown": 1},
     ],
@@ -271,3 +275,47 @@ def test_dropped_logic_with_side_effects_is_refused() -> None:
 def test_invalid_entries_are_rejected(change: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         OverridesConfig(scd2_targets={KEY: {**ENTRY, **change}})
+
+
+def test_dbt_builds_versions_from_changed_rows(tmp_path: Path) -> None:
+    """Two real dbt runs: a changed row closes its version, an unchanged one stays as it is."""
+    dbt = find_dbt_executable()
+    assert dbt is not None, "dbt-core v1 must be installed (#4)"
+    _, files = _convert(_mapping(), ENTRY, "duckdb")
+    project = tmp_path / "p"
+    for folder in ("models", "snapshots"):
+        (project / folder).mkdir(parents=True)
+    (project / "dbt_project.yml").write_text("name: p\nversion: '1.0'\nprofile: p\n")
+    db = tmp_path / "w.duckdb"
+    (project / "profiles.yml").write_text(
+        f"p:\n  target: t\n  outputs:\n    t: {{type: duckdb, path: '{db}'}}\n"
+    )
+    (project / "models" / "int_dim_cust__staged.sql").write_text("select * from main.cust")
+    for name in ("dim_cust", "dim_cust__scd2_input"):
+        (project / "models" / f"{name}.sql").write_text(files[name])
+    (project / "snapshots" / "snp_dim_cust.sql").write_text(files["snp_dim_cust"])
+
+    def build(rows: str) -> list[tuple[Any, ...]]:
+        with duckdb.connect(str(db)) as con:
+            con.execute(
+                "create or replace table cust as "
+                f"select * from (values {rows}) t(cust_id, city)"
+            )
+        run = subprocess.run(
+            [str(dbt), "build", "--project-dir", str(project), "--profiles-dir", str(project)],
+            capture_output=True,
+            text=True,
+        )
+        assert run.returncode == 0, run.stdout
+        with duckdb.connect(str(db)) as con:
+            return con.execute(
+                "select cust_id::int, city, current_flag, year(eff_end_date) = 2400 "
+                "from dim_cust order by 1, 2"
+            ).fetchall()
+
+    assert build("(1, 'oslo'), (2, 'rome')") == [(1, 'OSLO', 'Y', True), (2, 'ROME', 'Y', True)]
+    assert build("(1, 'paris'), (2, 'rome')") == [
+        (1, "OSLO", "N", False),
+        (1, "PARIS", "Y", True),
+        (2, "ROME", "Y", True),
+    ]
