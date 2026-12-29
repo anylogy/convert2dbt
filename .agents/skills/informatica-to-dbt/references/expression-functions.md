@@ -24,14 +24,37 @@ Load this reference when translating or reviewing PowerCenter expressions across
 - In PowerCenter `IIF(condition, value1 [, value2])`, when `value2` is omitted and `condition` evaluates to `FALSE` or `NULL`, the return value depends on the datatype of `value1`:
   - Numeric (`integer`, `bigint`, `decimal`, `double`, `float`, `number`): returns `0`.
   - String (`string`, `nstring`, `char`, `varchar`, `text`): returns `''` (empty string).
-    Oracle treats `''` as `NULL`, so Oracle evaluates a string 2-arg `IIF` false branch as `NULL`.
+    Oracle stores `''` as `NULL`; see the empty string rules for conditions on it.
   - Date/Time (`date/time`, `date`, `timestamp`): returns `NULL`.
   - Boolean predicates (e.g., `IIF(a > 1, TRUE)`): returns `FALSE`.
 - If `value1`'s datatype cannot be determined statically from the expression AST or port/variable type metadata (for example an untyped column reference, a bare `NULL`, or a binary expression), the translator fails closed with `INF-PRS-002` and a `TODO(inf2dbt)` placeholder.
 
+### Empty string rules on Oracle
+
+Oracle stores `''` as `NULL`, so `LTRIM(RTRIM(X)) = ''` is never true there.
+PowerCenter keeps them apart: trimming a blank field gives an empty string, which is not NULL.
+
+- A test that can meet an empty string is rewritten on Oracle: `IIF(LENGTH(LTRIM(X)) = 0, ...)` becomes `CASE WHEN (NOT X IS NULL AND (LTRIM(X)) IS NULL) THEN ...`.
+  Tests with `!=`, `<`, `NOT`, `DECODE` and `IN` use `CHR(0)` for the empty string where it changes the result.
+- `LENGTH`, `INSTR`, `TO_INTEGER` and `TO_DECIMAL` of an empty string give `0`, and `LPAD` / `RPAD` give only padding.
+  `COUNT`, `MIN`, `FIRST` and `LAST` include empty strings.
+- `ISNULL(LTRIM(X))` and `NVL(LTRIM(X), y)` test `X`, because trimming never gives NULL.
+- A column that an earlier transformation computed may hold an empty string or NULL, and Oracle has already lost which one.
+  `ISNULL(X)`, `X = ''`, `NVL(X, y)` or `TO_DECIMAL(X)` on such a column blocks with `INF-GEN-006`.
+  `X != ''` and `ISNULL(X) OR X = ''` convert, because they treat both the same way.
+- `REG_MATCH` with a pattern that matches an empty string, and `GREATEST` / `LEAST` with a possibly empty argument, block with `INF-GEN-006`.
+- An empty string written to a column still becomes NULL, as it does when PowerCenter loads Oracle.
+
+### Truth values on Oracle
+
+Oracle 19c has no BOOLEAN type.
+A condition used as a value, such as an output port `ISNULL(X)`, becomes `1` or `0`, and a number used as a condition becomes `X <> 0`.
+
 ## Date & Time Functions
 
 A bare `{{ run_started_at }}` renders as unquoted datetime text, which is a SQL syntax error; always render it inside a timestamp literal as above.
+`SESSSTARTTIME` is the local time of the PowerCenter node, and dbt's `run_started_at` is in UTC.
+Set `session_timezone` in `overrides.yml`; without it, every use of `SESSSTARTTIME` blocks with `INF-GEN-006`.
 `$PMMappingName`, `$PMFolderName`, `$PMWorkflowName` and `$PMSessionName` become string literals of the mapping being converted.
 `$PMWorkflowRunId` becomes `'{{ invocation_id }}'`, the dbt run id, as text.
 PowerCenter's run id is an integer, but `invocation_id` is a UUID string, so any numeric use is blocked (`INF-GEN-006`): a numeric Expression or Aggregator port or Lookup default, arithmetic, `SUM` / `AVG`, `TO_INTEGER` / `TO_DECIMAL`, a direct comparison in any expression or in a Filter, Router or Lookup condition, a string port loaded into a numeric target column, and any SQL override that uses it.
@@ -45,7 +68,7 @@ Mapping parameters and variables with no initial value get the PowerCenter datat
 | `SYSDATE` | `CURRENT_TIMESTAMP` | `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'` | `SYSDATE` | `CURRENT_TIMESTAMP` |
 | `SYSTIMESTAMP` / `SYSTIMESTAMP('US')` / `('NS')` | `CURRENT_TIMESTAMP` | `CURRENT_TIMESTAMP AT TIME ZONE 'UTC'` | `SYSTIMESTAMP` | `CURRENT_TIMESTAMP` |
 | `SYSTIMESTAMP('MS')` / `('SS')` | `DATE_TRUNC('MILLISECOND' / 'SECOND', CURRENT_TIMESTAMP)` | same as Postgres | `CAST(SYSTIMESTAMP AS TIMESTAMP(3))` | `DATE_TRUNC(...)` |
-| `SESSSTARTTIME` | `TIMESTAMP '{{ run_started_at.strftime(...) }}'` (dbt run start, UTC) | same | same | same (T-SQL: `CAST('...' AS DATETIME2)`) |
+| `SESSSTARTTIME` | `TIMESTAMP '{{ run_started_at.astimezone(modules.pytz.timezone("<session_timezone>")).strftime(...) }}'` (dbt run start) | same | same | same (T-SQL: `CAST('...' AS DATETIME2)`) |
 | `DATE_DIFF(d1, d2, 'DD')` | `(EXTRACT(EPOCH FROM (CAST(d1 AS TIMESTAMP) - CAST(d2 AS TIMESTAMP))) / 86400.0)` | `((DATE_DIFF('microsecond', CAST(d2 AS TIMESTAMP), CAST(d1 AS TIMESTAMP)) / 1000000.0) / 86400.0)` | `(CAST(d1 AS DATE) - CAST(d2 AS DATE))` (via seconds) | `UNIX_MICROS` / `DATE_DIFF('millisecond', ...)` difference |
 | `DATE_DIFF(d1, d2, 'MM')` | month index of d1 minus month index of d2 (see below) | same formula with `LAST_DAY` | `MONTHS_BETWEEN(d1, d2)` | same formula with `LAST_DAY` / `LAST_DAY_OF_MONTH` |
 | `ADD_TO_DATE(d, 'DD', n)` | `(d + (n) * INTERVAL '1 DAY')` | `(d + (n) * INTERVAL '1 DAY')` | `(d + NUMTODSINTERVAL(n, 'DAY'))` | `TIMESTAMPADD(DAY, n, d)` / `DATE_ADD('day', n, d)` |

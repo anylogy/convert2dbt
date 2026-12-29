@@ -33,7 +33,7 @@ This manifest is generated from verified `SHA256SUMS`, wheel `METADATA`, and ven
 | `jiter` | `0.19.0` | `MIT` | `jiter-0.19.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` | `0956b5f58b804221dfb929c120e6d4032138fed20c1cc0ef683a2d1326255e46` |
 | `lxml` | `6.2.1` | `BSD-3-Clause` | `lxml-6.2.1-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl` | `0871dd64bfd2e230a8ed6d05edcd94add024f8449f973a19dfec53708917ffc8` |
 | `MarkupSafe` | `3.0.4` | `BSD-3-Clause` | `markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl` | `8e124f974786f831d6043728e38296969d3579db8896fe004682f5758e613581` |
-| `odi2dbt` | `0.2.0rc1` | `LicenseRef-Anylogy-FSL-1.1-ALv2-Personal` | `odi2dbt-0.2.0rc1-py3-none-any.whl` | `56c64a65bcb25439d5140b42009c97ee1e1388565786f3a0d2712cdbe9bfb5de` |
+| `odi2dbt` | `0.2.0rc1` | `LicenseRef-Anylogy-FSL-1.1-ALv2-Personal` | `odi2dbt-0.2.0rc1-py3-none-any.whl` | `318e10e90671658ca8884cbc7bf25e09a82c3c32b87a43b895a52f0114b36016` |
 | `openai` | `3.63.0` | `Apache-2.0` | `openai-3.63.0-py3-none-any.whl` | `51dbe5be02a11eb18b8ac35f2e89bdfbed42b40516f371648197bf7c4e721625` |
 | `pydantic` | `2.14.4` | `MIT` | `pydantic-2.14.4-py3-none-any.whl` | `653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc` |
 | `pydantic_core` | `2.50.5` | `MIT` | `pydantic_core-2.50.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` | `470bbc2495367f60d3ca849a8039e4c164701d10637e7743f4427d92651bdb6d` |

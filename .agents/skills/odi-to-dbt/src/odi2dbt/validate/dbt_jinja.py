@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import re
+import zoneinfo
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -359,7 +360,9 @@ class DbtJinjaRenderer:
             "flags": SimpleNamespace(FULL_REFRESH=False, WHICH="compile", STORE_FAILURES=False),
             "graph": {"nodes": {}, "sources": {}, "exposures": {}, "metrics": {}},
             "env_var": lambda name, default="": default,
-            "modules": SimpleNamespace(datetime=_dt, re=re),
+            "modules": SimpleNamespace(
+                datetime=_dt, re=re, pytz=SimpleNamespace(timezone=zoneinfo.ZoneInfo)
+            ),
             "run_query": lambda *a, **k: None,
             "statement": lambda *a, caller=None, **k: "",
             "load_result": lambda *a, **k: None,

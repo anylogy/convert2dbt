@@ -7,6 +7,7 @@ import jinja2
 import pytest
 
 from inf2dbt.convert.deterministic import DeterministicConversionEngine
+from inf2dbt.convert.expr_translator import use_session_timezone
 from inf2dbt.models.config import ProjectConfig
 from inf2dbt.models.ir import ConnectorIR, MappingIR, MappingVariableIR, NodeIR, PortIR
 from inf2dbt.propose.hierarchy_planner import plan_workflow_hierarchy
@@ -704,7 +705,8 @@ def test_expression_to_expression_text_into_date_target_fails_closed() -> None:
 )
 @pytest.mark.parametrize("dialect", ["duckdb", "oracle"])
 def test_explicit_date_conversions_do_not_false_positive(expr: str, dialect: str) -> None:
-    res, sql, gen006 = _convert(_expr_mapping(expr, out_dt="date/time"), dialect=dialect)
+    with use_session_timezone("UTC"):
+        res, sql, gen006 = _convert(_expr_mapping(expr, out_dt="date/time"), dialect=dialect)
     assert res.status == "CONVERTED", (dialect, expr, gen006)
     assert "TODO(inf2dbt)" not in sql
 

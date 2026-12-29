@@ -65,8 +65,10 @@ _ORACLE_ONLY = re.compile(
     r"assets/templates/recon_audit_helper\.sql\.j2$"
     r"|scripts/site_acceptance\.py$"
     r"|src/(?:inf2dbt|odi2dbt)/reconcile/.+$"
-    r"|src/(?:inf2dbt|odi2dbt)/convert/(?:dialects|expr_translator|outer_join|typeflow)\.py$"
-    r"|tests/integration/(?:oracle_harness\.py|test_sample_data_parity\.py"
+    r"|src/(?:inf2dbt|odi2dbt)/convert/(?:dialects|empty_strings|expr_translator"
+    r"|outer_join|row_state|typeflow)\.py$"
+    r"|tests/integration/(?:oracle_harness\.py|test_generated_sql_oracle\.py"
+    r"|test_sample_data_parity\.py"
     r"|test_site_acceptance_oracle\.py)$"
     r")"
 )

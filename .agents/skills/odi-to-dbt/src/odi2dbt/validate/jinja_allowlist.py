@@ -42,6 +42,10 @@ ALLOWED_ATTRIBUTES: dict[str, frozenset[str]] = {
     "audit_helper_ext": frozenset({"compare_all_columns"}),
 }
 
+# run_started_at.astimezone(modules.pytz.timezone("<name>")).strftime(...) is allowed as a whole;
+# neither `modules` nor `astimezone` is allowed in any other form.
+_RUN_START_FORMATS = ALLOWED_ATTRIBUTES["run_started_at"]
+
 ALLOWED_CONFIG_KEYS = frozenset(
     {
         "column_types",
@@ -193,6 +197,28 @@ _EXPRESSION_TYPES: tuple[type[nodes.Node], ...] = (
     nodes.Slice,
     nodes.Getitem,
 )
+
+
+def _is_local_run_start(node: nodes.Node) -> bool:
+    """True for run_started_at.astimezone(modules.pytz.timezone("<literal>"))."""
+
+    def _one_arg(call: nodes.Node, *path: str) -> nodes.Node | None:
+        if not isinstance(call, nodes.Call) or len(call.args) != 1:
+            return None
+        if call.kwargs or call.dyn_args is not None or call.dyn_kwargs is not None:
+            return None
+        callee: nodes.Node = call.node
+        for attr in reversed(path[1:]):
+            if not isinstance(callee, nodes.Getattr) or callee.attr != attr:
+                return None
+            callee = callee.node
+        if not isinstance(callee, nodes.Name) or callee.name != path[0]:
+            return None
+        return call.args[0]
+
+    zone = _one_arg(node, "run_started_at", "astimezone")
+    name = _one_arg(zone, "modules", "pytz", "timezone") if zone is not None else None
+    return isinstance(name, nodes.Const) and isinstance(name.value, str)
 
 
 class _DbtBlockParser(jinja2.ext.Extension):
@@ -359,6 +385,12 @@ class _Checker:
                 self.name(base.name, frame)
             elif node.attr not in allowed:
                 self.report(f"{base.name}.{node.attr}")
+            return
+        if (
+            node.attr in _RUN_START_FORMATS
+            and not {"run_started_at", "modules"} & set(frame.bound)
+            and _is_local_run_start(base)
+        ):
             return
         self.expr(base, frame)
 

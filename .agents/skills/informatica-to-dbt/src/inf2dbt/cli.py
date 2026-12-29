@@ -1588,7 +1588,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         source_relation_index,
         var_conflict_diagnostics,
     )
-    from inf2dbt.convert.expr_translator import use_run_id_var
+    from inf2dbt.convert.expr_translator import use_run_id_var, use_session_timezone
     from inf2dbt.convert.llm_engine import resolve_ca_bundle
     from inf2dbt.convert.result_codec import decode_result, encode_result
     from inf2dbt.core.result_store import ResultStore, input_key, tool_fingerprint
@@ -1923,7 +1923,10 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 "hybrid" if (is_hybrid and hybrid_engine is not None) else "deterministic"
             )
             try:
-                with use_run_id_var(project_config.overrides.run_id_var):
+                with (
+                    use_run_id_var(project_config.overrides.run_id_var),
+                    use_session_timezone(project_config.overrides.session_timezone),
+                ):
                     if is_hybrid and hybrid_engine is not None:
                         worker_engine = (
                             _lazy("HybridLlmEngine")(llm_config=llm_cfg)
@@ -2228,7 +2231,10 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                         continue
                     fix_t0 = time.monotonic()
                     try:
-                        with use_run_id_var(project_config.overrides.run_id_var):
+                        with (
+                            use_run_id_var(project_config.overrides.run_id_var),
+                            use_session_timezone(project_config.overrides.session_timezone),
+                        ):
                             repaired = hybrid_engine.fix_files(
                                 m_ir,
                                 prop_item,

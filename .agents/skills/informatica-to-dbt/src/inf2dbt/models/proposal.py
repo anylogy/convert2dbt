@@ -16,6 +16,18 @@ TriggerModel = Literal["external_scheduler", "airflow_schedule"]
 _TZ_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*$")
 
 
+def check_timezone(value: str, field: str) -> str:
+    try:
+        if not _TZ_NAME_RE.match(value):
+            raise ValueError(value)
+        zoneinfo.ZoneInfo(value)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        raise ValueError(
+            f"{field} must be an IANA time zone name such as Europe/Istanbul, got {value!r}"
+        ) from None
+    return value
+
+
 class ProposedModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -102,15 +114,7 @@ class TriggerSpec(BaseModel):
     def _validate_timezone(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        try:
-            if not _TZ_NAME_RE.match(value):
-                raise ValueError(value)
-            zoneinfo.ZoneInfo(value)
-        except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-            raise ValueError(
-                f"timezone must be an IANA time zone name such as Europe/Istanbul, got {value!r}"
-            ) from None
-        return value
+        return check_timezone(value, "timezone")
 
 
 class HierarchyProposal(BaseModel):
