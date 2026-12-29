@@ -278,6 +278,18 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         "A model carries NULL in a port that cannot be converted and that no column of the model "
         "uses.",
     ),
+    "INF-GEN-030": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "An unconnected Lookup reads the rows its own target held before the run; load the "
+        "existing table before the first run.",
+    ),
+    "INF-GEN-031": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "Sequence Generator numbers come from the recorded next_value and the highest number in "
+        "the target; they stay unique but can differ from PowerCenter's.",
+    ),
     "INF-SED-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.INFO,

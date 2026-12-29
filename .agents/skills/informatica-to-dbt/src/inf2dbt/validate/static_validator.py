@@ -17,7 +17,7 @@ from sqlglot import exp
 from sqlglot.errors import ParseError, TokenError
 
 from inf2dbt.convert.dbt_packages import check_project_packages
-from inf2dbt.convert.deterministic import _sql_ident
+from inf2dbt.convert.deterministic import OWN_ROWS_CTE, _sql_ident
 from inf2dbt.convert.expr_translator import (
     UnknownDatatypeError,
     map_informatica_datatype,
@@ -384,6 +384,7 @@ _ORACLE_TABLE_AS_ALIAS_RE = re.compile(
 _INCREMENTAL_MAT_RE = re.compile(r"""materialized\s*=\s*['"]incremental['"]""", re.IGNORECASE)
 _ON_SCHEMA_CHANGE_RE = re.compile(r"\bon_schema_change\s*=", re.IGNORECASE)
 _UNIQUE_KEY_RE = re.compile(r"\bunique_key\s*=", re.IGNORECASE)
+_OWN_ROWS_CTE_RE = re.compile(rf"^{OWN_ROWS_CTE} as \(.*?^\)", re.MULTILINE | re.DOTALL)
 _IS_INCREMENTAL_RE = re.compile(r"\bis_incremental\s*\(", re.IGNORECASE)
 
 
@@ -480,7 +481,9 @@ def _check_incremental_config(
                 "set on_schema_change='fail' (dbt raises InvalidConfig without it).",
             )
         )
-    if not _UNIQUE_KEY_RE.search(content) and not _IS_INCREMENTAL_RE.search(content):
+    # That CTE reads the target's own rows; it does not keep loaded rows out of the next run.
+    filters = _OWN_ROWS_CTE_RE.sub("", content)
+    if not _UNIQUE_KEY_RE.search(content) and not _IS_INCREMENTAL_RE.search(filters):
         diags.append(
             _diag(
                 "INF-VAL-001",

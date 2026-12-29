@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -77,10 +77,12 @@ from inf2dbt.convert.row_state import (
     CounterItem,
     LagItem,
     RowStateError,
+    StartedCounterItem,
     is_string_port,
     plan_row_state,
     strip_comments,
 )
+from inf2dbt.convert.sequences import SEQUENCE_TYPES, SequenceError, SequencePlan, plan_sequence
 from inf2dbt.convert.typeflow import (
     MappingTypeFlow,
     ValueInfo,
@@ -90,6 +92,12 @@ from inf2dbt.convert.typeflow import (
 )
 from inf2dbt.convert.typeflow import (
     is_string_datatype as _is_string_datatype,
+)
+from inf2dbt.convert.unconnected_lookups import (
+    UnconnectedLookupError,
+    argument_variables,
+    innermost_call,
+    resolve_lookup,
 )
 from inf2dbt.convert.unused_ports import leave_out_unused_ports
 from inf2dbt.convert.update_flags import replace_dd_constants, trace_update_strategy_flags
@@ -112,7 +120,7 @@ from inf2dbt.ingest.session_overrides import (
     sanitize_sql_comment,
 )
 from inf2dbt.ingest.splitter import load_ir_mapplets
-from inf2dbt.models.config import ProjectConfig, parse_row_order, row_order_key
+from inf2dbt.models.config import OverridesConfig, ProjectConfig, parse_row_order, row_order_key
 from inf2dbt.models.diagnostics import (
     ConversionDiagnostic,
     ConversionResult,
@@ -376,6 +384,47 @@ class _RelationContext:
     built: dict[str, str]
     sources: dict[str, tuple[str, str]]
     own_targets: frozenset[str]
+    # Set while lowering a Lookup that may read the target's rows from before the run.
+    own_rows: OwnTable | None = None
+
+
+OWN_ROWS_CTE = "own_rows_before_run"
+
+
+@dataclass
+class OwnTable:
+    """The table one model writes, for logic that reads its rows from before the run."""
+
+    tables: frozenset[str]
+    schema: str | None
+    columns: list[tuple[str, str]]
+    connection: str
+    # Why the earlier rows cannot be read: the table is rebuilt, or its load is blocked.
+    unreadable: str | None
+    sequences: dict[str, SequencePlan] = field(default_factory=dict)
+    cte: str = OWN_ROWS_CTE
+    used: bool = False
+
+    def reads(self, table: str, schema: str | None) -> bool:
+        same_schema = schema is None or (self.schema or "").lower() == schema.lower()
+        return self.unreadable is None and table.lower() in self.tables and same_schema
+
+    def block(self, dialect: str) -> CteBlock:
+        """Return the CTE with the target's current rows, or no rows on the first run."""
+        dual = "\nfrom dual" if normalize_dialect(dialect) == "oracle" else ""
+        empty = ",\n    ".join(f"cast(null as {t}) as {c}" for c, t in self.columns)
+        names = ",\n    ".join(c for c, _ in self.columns)
+        return CteBlock(
+            name=self.cte,
+            sql=(
+                "{% if is_incremental() %}\n"
+                f"select\n    {names}\nfrom {{{{ this }}}}\n"
+                "{% else %}\n"
+                f"select\n    {empty}{dual}\nwhere 1 = 0\n"
+                "{% endif %}"
+            ),
+            comment="Rows of this model's own table before the run",
+        )
 
 
 _RELATIONS: ContextVar[_RelationContext | None] = ContextVar("_RELATIONS", default=None)
@@ -470,8 +519,15 @@ def _relationize_native_sql(
             key = name.lower()
             if not name or key in cte_names:
                 continue
-            if key in ctx.own_targets:
-                problems.append(f"reads its own target table '{name}'")
+            if ctx.own_rows is not None and ctx.own_rows.reads(name, table.db or None):
+                rel = ctx.own_rows.cte
+                ctx.own_rows.used = True
+            elif key in ctx.own_targets:
+                why = ctx.own_rows.unreadable if ctx.own_rows is not None else None
+                problems.append(
+                    f"reads its own target table '{name}'"
+                    + (f"; its earlier rows cannot be read: {why}" if why else "")
+                )
                 if key not in ctx.sources:
                     continue
                 sys_name, phys = ctx.sources[key]
@@ -861,6 +917,7 @@ def _branch_blockers(
     *,
     mapplet_plans: Mapping[str, _ResolvedMappletPlan] | None = None,
     row_order: Mapping[str, Sequence[str]] | None = None,
+    sequence_problems: Mapping[str, str | None] | None = None,
 ) -> list[ConversionDiagnostic]:
     """Return INF-GEN-006 errors for PowerCenter semantics this engine cannot reproduce.
 
@@ -873,16 +930,13 @@ def _branch_blockers(
         node = nodes_by_name[inst]
         for problem in unaccounted_attributes(node.node_type, merged_node_attrs(mapping, node)):
             diags.append(_blocker(mapping, inst, f"'{inst}': {problem}"))
-        if node.node_type in ("Sequence", "Sequence Generator"):
-            diags.append(
-                _blocker(
-                    mapping,
-                    inst,
-                    f"Sequence Generator '{inst}' (Current Value="
-                    f"{node.attributes.get('Current Value', '?')}) needs a persistent key "
-                    "source; row_number() would restart keys on every run.",
-                )
+        if node.node_type in SEQUENCE_TYPES:
+            problem = (sequence_problems or {}).get(
+                inst, "numbers rows of a model that several targets share"
             )
+            if problem is not None:
+                reason = f"Sequence Generator '{inst}' {problem.rstrip('.')}."
+                diags.append(_blocker(mapping, inst, reason))
         elif node.node_type == "Mapplet":
             plan = (mapplet_plans or {}).get(inst)
             if plan is not None and plan.kind in ("model", "macro") and not plan.blockers:
@@ -958,6 +1012,57 @@ class WriteMode:
     blockers: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+
+def _own_table(
+    mapping: MappingIR,
+    target: NodeIR,
+    write_mode: WriteMode,
+    *,
+    target_dialect: str,
+    config: ProjectConfig,
+) -> OwnTable:
+    resolved = resolve_target_override(mapping, target)
+    unreadable = None
+    if write_mode.blockers or resolved.blockers:
+        unreadable = "the way the target is loaded is blocked"
+    elif write_mode.materialization != "incremental":
+        unreadable = "the model rebuilds the table on every run"
+    dialect = normalize_dialect(target_dialect)
+    types = config.overrides.datatype_overrides
+    return OwnTable(
+        tables=frozenset({resolved.effective_table.lower()}),
+        schema=resolved.effective_schema,
+        columns=[
+            (_sql_ident(p.name), sql_type)
+            for p in target.ports
+            if (sql_type := _contract_type(p, dialect, types))
+        ],
+        connection=_session_connection(merged_node_attrs(mapping, target)),
+        unreadable=unreadable,
+    )
+
+
+def _plan_sequences(
+    mapping: MappingIR,
+    branch_nodes: Collection[str],
+    target: NodeIR,
+    own: OwnTable,
+    overrides: OverridesConfig,
+) -> dict[str, str | None]:
+    """Record the plan of each Sequence Generator in ``own``; return why others have none."""
+    problems: dict[str, str | None] = {}
+    for node in mapping.nodes:
+        if node.instance_name not in branch_nodes or node.node_type not in SEQUENCE_TYPES:
+            continue
+        try:
+            own.sequences[node.instance_name] = plan_sequence(
+                mapping, node, target, overrides, rebuilt_because=own.unreadable
+            )
+            problems[node.instance_name] = None
+        except SequenceError as exc:
+            problems[node.instance_name] = str(exc)
+    return problems
 
 
 def _resolve_write_mode(
@@ -2115,6 +2220,8 @@ def _lower_row_state(
                     if oracle and is_string_port(item.port):
                         now = f"{MARK_EMPTY}({now})"
                     wanted.append((f"{item.symbol}_now", item.port, now))
+                elif isinstance(item, StartedCounterItem):
+                    wanted.append((f"{item.symbol}_start", item.port, item.start))
                 elif isinstance(item, CarryItem):
                     flag = item.port.model_copy(update={"datatype": "integer", "scale": 0})
                     if not item.never_set:
@@ -2158,7 +2265,7 @@ def _lower_row_state(
                     raise RowStateError(
                         problem.message if problem else "an expression it reads is blocked"
                     )
-                block.sql = block.sql.replace("select\n    ", f"select\n    {cte}.*,\n    ", 1)
+                block.sql = _keep_upstream(block.sql, cte)
                 ctes.append(block)
                 cte = block.name
 
@@ -2173,6 +2280,23 @@ def _lower_row_state(
                     row = f"row_number() over (order by {order_by})"
                     sql = row if item.step == 1 else f"{item.step} * {row}"
                     sql = sql if offset == 0 else f"{sql} + {offset}"
+                elif isinstance(item, StartedCounterItem):
+                    start = cols[f"{name}_start"]
+                    seen = _unique_internal_col(_sql_ident(f"inf_{name}_seen"), used_cols)
+                    islands.append(
+                        f"max(case when {start} <> 0 then 1 else 0 end) over ({running}) as {seen}"
+                    )
+                    first = f"first_value({start}) over (partition by {seen} {running})"
+                    count = f"(row_number() over (partition by {seen} order by {order_by}) - 1)"
+                    steps = count if item.step == 1 else f"{item.step} * {count}"
+                    # Counting up from a negative start could reach 0, where PowerCenter starts
+                    # again. The cast makes the run fail instead.
+                    number = "number" if oracle else "double"
+                    sql = (
+                        f"case when {seen} = 0 then {start} "
+                        f"when {first} < 0 then cast('negative start ' || {first} as {number}) "
+                        f"else {first} + {steps} end"
+                    )
                 elif isinstance(item, LagItem):
                     first = _initial_value_sql(
                         item.port, target_dialect=target_dialect, compared_only=True
@@ -2241,6 +2365,328 @@ def _lower_row_state(
     # Variables come before outputs: PowerCenter evaluates output ports last.
     ports = [*stored.values(), *_inline_vars(None), *kept]
     return ctes, node.model_copy(update={"ports": ports}), in_map, types
+
+
+def _own_rows_for_lookup(
+    mapping: MappingIR, lookup: NodeIR, own: OwnTable | None
+) -> OwnTable | None:
+    """Return the target's own rows as this Lookup may read them."""
+    if own is None or own.unreadable is not None:
+        return own
+    attrs = merged_node_attrs(mapping, lookup)
+    session = _session_connection(attrs)
+    design = get_attr_ci(attrs, "Connection Information").strip()
+    reason = None
+    if (get_attr_ci(attrs, "Lookup caching enabled") or "YES").upper() == "NO":
+        # Without a cache each call can see rows that this run has already loaded.
+        reason = "the Lookup has no cache, so it also sees rows of the running load"
+    else:
+        used = session or design
+        if used.lower() == "$target":
+            # The session can point $Target at a connection other than this target's.
+            value = get_attr_ci(
+                mapping.session_overrides.get("__session__", {}), "$Target connection value"
+            )
+            used = value.rsplit(":", 1)[-1].strip() or used
+        if used.lower() not in ("$target", own.connection.lower() or "$target"):
+            reason = (
+                f"the Lookup uses connection '{used}', which is not known to be the target's "
+                f"('{own.connection or 'not set'}')"
+            )
+        elif used.lower() == "$target" and sum(
+            n.node_type == "Target Definition" for n in mapping.nodes
+        ) > 1:
+            reason = "the Lookup uses connection '$Target', and the mapping has several targets"
+    return own if reason is None else replace(own, unreadable=reason)
+
+
+def _session_connection(attrs: Mapping[str, str]) -> str:
+    return next(
+        (v.strip() for k, v in attrs.items() if k.lower() == "connection:db connection"), ""
+    )
+
+
+def _hoist_unconnected_lookups(
+    mapping: MappingIR,
+    node: NodeIR,
+    *,
+    own: OwnTable | None,
+    unique_cte: Callable[[str], str],
+    upstream_cte: str,
+    incoming_map: dict[str, str],
+    in_types: dict[str, ValueInfo],
+    typeflow: MappingTypeFlow,
+    source_dialect: str,
+    target_dialect: str,
+    project_config: ProjectConfig,
+    diagnostics: list[ConversionDiagnostic],
+) -> tuple[list[CteBlock], NodeIR, dict[str, str], dict[str, ValueInfo]]:
+    """Turn each ``:LKP.name(args)`` call into a join and an input port with its result.
+
+    A call that cannot move adds a blocker and leaves the node as it is, so the expression keeps
+    its TODO placeholder.
+    """
+    if not any(p.expression and ":lkp" in p.expression.lower() for p in node.ports):
+        return [], node, incoming_map, in_types
+    stateful = {
+        var.lower()
+        for inst, var in detect_stateful_local_variables(mapping)
+        if inst == node.instance_name
+    }
+    ctes: list[CteBlock] = []
+    found: list[ConversionDiagnostic] = []
+    in_map, types = dict(incoming_map), dict(in_types)
+    ports = [
+        p.model_copy(update={"expression": strip_comments(p.expression)})
+        if p.expression and ":lkp" in p.expression.lower()
+        else p
+        for p in node.ports
+    ]
+    results: list[PortIR] = []
+    done: dict[tuple[str, tuple[str, ...]], str] = {}
+    cte = upstream_cte
+    try:
+        for index, port in enumerate(ports):
+            if port.port_type == "INPUT":
+                continue
+            while (call := innermost_call(ports[index].expression or "")) is not None:
+                lookup = resolve_lookup(mapping.nodes, call.name)
+                key = (lookup.instance_name, call.args)
+                if key not in done:
+                    symbol = f"inf_lkp_{len(done) + 1}"
+                    if symbol in {p.name.lower() for p in ports}:
+                        raise UnconnectedLookupError(f"port name {symbol} is reserved")
+                    done[key] = symbol
+                    current = node.model_copy(update={"ports": [*results, *ports]})
+                    blocks, result = _join_unconnected_lookup(
+                        mapping,
+                        current,
+                        lookup,
+                        call.args,
+                        symbol=symbol,
+                        variables=argument_variables(current, call.args, stateful),
+                        own=_own_rows_for_lookup(mapping, lookup, own),
+                        unique_cte=unique_cte,
+                        upstream_cte=cte,
+                        in_map=in_map,
+                        types=types,
+                        typeflow=typeflow,
+                        source_dialect=source_dialect,
+                        target_dialect=target_dialect,
+                        project_config=project_config,
+                        diagnostics=found,
+                    )
+                    ctes += blocks
+                    cte = blocks[-1].name
+                    results.append(result)
+                text = ports[index].expression or ""
+                ports[index] = port.model_copy(
+                    update={"expression": f"{text[: call.start]}{done[key]}{text[call.end :]}"}
+                )
+    except UnconnectedLookupError as exc:
+        reason = f"unconnected Lookup call in '{node.instance_name}' is not converted: {exc}."
+        diagnostics.append(_blocker(mapping, node.instance_name, reason))
+        return [], node, incoming_map, in_types
+    diagnostics.extend(found)
+    if own is not None and any(own.cte in block.sql for block in ctes):
+        own.used = True
+        diagnostics.append(
+            ConversionDiagnostic.from_code(
+                "INF-GEN-030",
+                source_artifact=mapping.artifact_id,
+                node_name=node.instance_name,
+                message=(
+                    f"An unconnected Lookup of '{node.instance_name}' reads the rows its target "
+                    "held before the run. Load the existing rows into the dbt table before the "
+                    "first run; without them the Lookup finds nothing."
+                ),
+            )
+        )
+    return ctes, node.model_copy(update={"ports": [*results, *ports]}), in_map, types
+
+
+def _join_unconnected_lookup(
+    mapping: MappingIR,
+    node: NodeIR,
+    lookup: NodeIR,
+    args: Sequence[str],
+    *,
+    symbol: str,
+    variables: list[PortIR],
+    own: OwnTable | None,
+    unique_cte: Callable[[str], str],
+    upstream_cte: str,
+    in_map: dict[str, str],
+    types: dict[str, ValueInfo],
+    typeflow: MappingTypeFlow,
+    source_dialect: str,
+    target_dialect: str,
+    project_config: ProjectConfig,
+    diagnostics: list[ConversionDiagnostic],
+) -> tuple[list[CteBlock], PortIR]:
+    """Return the CTEs of one call and the input port that holds its result."""
+    label = f"Lookup '{lookup.instance_name}'"
+    attrs = merged_node_attrs(mapping, lookup)
+    problems = unaccounted_attributes(lookup.node_type, attrs)
+    if problems:
+        raise UnconnectedLookupError(f"{label}: {problems[0].rstrip('.')}")
+    if get_attr_ci(attrs, "Lookup policy on multiple match").lower() == "use all values":
+        raise UnconnectedLookupError(f"{label} returns more than one row")
+    returns = [p for p in lookup.ports if "RETURN" in (p.raw_port_type or p.port_type).upper()]
+    if len(returns) != 1:
+        raise UnconnectedLookupError(f"{label} has {len(returns)} return ports")
+    inputs = [
+        p
+        for p in lookup.ports
+        if "INPUT" in {t.strip() for t in (p.raw_port_type or p.port_type).upper().split("/")}
+    ]
+    if not args or len(inputs) != len(args):
+        raise UnconnectedLookupError(
+            f"{label} has {len(inputs)} input ports and the call passes {len(args)} arguments"
+        )
+    if any(_active_input_default(p) is not None for p in inputs):
+        raise UnconnectedLookupError(f"{label} has a default value on an input port")
+
+    outputs = [
+        port.model_copy(
+            update={
+                "name": f"{symbol}_arg_{i}",
+                "port_type": "OUTPUT",
+                "raw_port_type": None,
+                "expression": f"({arg})",
+            }
+        )
+        for i, (port, arg) in enumerate(zip(inputs, args, strict=True), 1)
+    ]
+    reads = [
+        p.model_copy(update={"port_type": "INPUT", "expression": None})
+        for p in node.ports
+        if p.port_type in ("INPUT", "INPUT/OUTPUT")
+    ]
+    scratch: list[ConversionDiagnostic] = []
+    arg_block, _ = _lower_expression_node(
+        node.model_copy(update={"ports": [*reads, *variables, *outputs]}),
+        cte_name=unique_cte(f"{node.instance_name}_{symbol}_args"),
+        upstream_cte=upstream_cte,
+        incoming_map=in_map,
+        in_types=types,
+        typeflow=typeflow,
+        passthrough_cols=[],
+        target_dialect=target_dialect,
+        source_artifact=mapping.artifact_id,
+        diagnostics=scratch,
+    )
+    bad = next((d for d in scratch if d.severity == ErrorSeverity.ERROR), None)
+    if bad is not None or has_todo_marker(arg_block.sql + arg_block.comment):
+        raise UnconnectedLookupError(
+            f"an argument is blocked: {bad.message.rstrip('.') if bad else 'see its TODO'}"
+        )
+    diagnostics.extend(scratch)
+    arg_block.sql = _keep_upstream(arg_block.sql, upstream_cte)
+
+    # An unconnected Lookup returns NULL when no row matches; it ignores port defaults.
+    bare = [p.model_copy(update={"default_value": None}) for p in lookup.ports]
+    relations = _RELATIONS.get()
+    token = None
+    if relations is not None and own is not None:
+        token = _RELATIONS.set(replace(relations, own_rows=own))
+    try:
+        blocks, out_map = _lower_lookup_node(
+            lookup.model_copy(update={"ports": bare}),
+            cte_name=unique_cte(f"{node.instance_name}_{lookup.instance_name}"),
+            upstream_cte=arg_block.name,
+            incoming_map={
+                p.name: _sql_ident(o.name) for p, o in zip(inputs, outputs, strict=True)
+            },
+            in_types={p.name: typeflow.untracked_info(p.datatype) for p in inputs},
+            typeflow=typeflow,
+            source_dialect=source_dialect,
+            target_dialect=target_dialect,
+            folder_name=mapping.folder_name,
+            source_artifact=mapping.artifact_id,
+            diagnostics=diagnostics,
+            built_relations=project_config.built_relations,
+            own_targets=set(relations.own_targets) if relations is not None else set(),
+            mapping=mapping,
+            own_rows=own,
+            only_output=returns[0].name,
+        )
+    finally:
+        if token is not None:
+            _RELATIONS.reset(token)
+    in_map[symbol] = out_map[returns[0].name]
+    types[symbol] = typeflow.untracked_info(returns[0].datatype)
+    result = returns[0].model_copy(
+        update={
+            "name": symbol,
+            "port_type": "INPUT",
+            "raw_port_type": None,
+            "expression": None,
+            "default_value": None,
+        }
+    )
+    return [arg_block, *blocks], result
+
+
+def _keep_upstream(sql: str, upstream_cte: str) -> str:
+    """Add every upstream column to a lowered Expression that only computes new columns."""
+    return sql.replace("select\n    ", f"select\n    {upstream_cte}.*,\n    ", 1)
+
+
+def _number_rows(
+    mapping: MappingIR,
+    plan: SequencePlan,
+    own: OwnTable,
+    *,
+    order_by: str,
+    upstream_cte: str,
+    column: str,
+    cte_name: str,
+    diagnostics: list[ConversionDiagnostic],
+) -> CteBlock:
+    """Return the upstream rows with the sequence's NEXTVAL as ``column``."""
+    step = "" if plan.increment == 1 else f"{plan.increment} * "
+    offset = f"{step}(row_number() over (order by {order_by}) - 1)"
+    if plan.column is None:
+        origin = f"every run starts at the recorded next_value {plan.next_value}"
+        sql = (
+            f"select\n    u.*,\n    {plan.next_value} + {offset} as {column}\n"
+            f"from {upstream_cte} u"
+        )
+    else:
+        own.used = True
+        stored = _sql_ident(plan.column)
+        origin = (
+            f"each run continues after the highest {stored} in the target, and never below the "
+            f"recorded next_value {plan.next_value}. Load the existing rows into the dbt table "
+            "before the first run"
+        )
+        sql = (
+            f"select\n    u.*,\n    inf_first.inf_first_value + {offset} as {column}\n"
+            f"from {upstream_cte} u\n"
+            "cross join (\n"
+            f"    select coalesce(greatest(max({stored}) + {plan.increment}, {plan.next_value}), "
+            f"{plan.next_value}) as inf_first_value\n"
+            f"    from {own.cte}\n"
+            ") inf_first"
+        )
+    diagnostics.append(
+        ConversionDiagnostic.from_code(
+            "INF-GEN-031",
+            source_artifact=mapping.artifact_id,
+            node_name=plan.instance,
+            message=(
+                f"Sequence Generator '{plan.instance}' numbers rows in the model: {origin}. "
+                "PowerCenter also skips numbers, for rows it drops later and between runs, so "
+                "the numbers can differ. The model does not check the sequence's End Value."
+            ),
+        )
+    )
+    return CteBlock(
+        name=cte_name,
+        sql=sql,
+        comment=f"Sequence Generator {plan.instance}, from overrides.yml sequences",
+    )
 
 
 def _emit_port_projection(
@@ -3071,6 +3517,8 @@ def _lower_lookup_node(
     built_relations: dict[str, str] | None = None,
     own_targets: set[str] | None = None,
     mapping: MappingIR | None = None,
+    own_rows: OwnTable | None = None,
+    only_output: str | None = None,
 ) -> tuple[list[CteBlock], dict[str, str]]:
     """Lower a connected, cached or uncached Lookup with PowerCenter match semantics.
 
@@ -3181,8 +3629,12 @@ def _lower_lookup_node(
         and not lkp_override
         and not reads_nothing
         and table_key in (own_targets or set())
+        and not (own_rows is not None and own_rows.reads(table_key, lkp_schema))
     ):
-        _block(f"reads '{lkp_table}', which this mapping also loads (self lookup).")
+        why = "."
+        if own_rows is not None and own_rows.unreadable is not None:
+            why = f"; its earlier rows cannot be read: {own_rows.unreadable}."
+        _block(f"reads '{lkp_table}', which this mapping also loads (self lookup){why}")
 
     ctes: list[CteBlock] = []
     override_cols: set[str] | None = None
@@ -3255,7 +3707,11 @@ def _lower_lookup_node(
         built_model = (built_relations or {}).get(table_key)
         ctx_rel = _RELATIONS.get()
         known_src = ctx_rel.sources.get(table_key) if ctx_rel is not None else None
-        if lkp_schema:
+        if own_rows is not None and own_rows.reads(table_key, lkp_schema):
+            relation = own_rows.cte
+            own_rows.used = True
+            is_raw_lkp_source = False
+        elif lkp_schema:
             relation = source_jinja(slugify(lkp_schema), slugify(lkp_table))
         elif built_model:
             relation = ref_jinja(built_model)
@@ -3420,6 +3876,8 @@ def _lower_lookup_node(
         else:
             output_col_map[pt_port.name] = src_col
     for port in lkp_ports:
+        if only_output is not None and port.name != only_output:
+            continue
         safe_alias = _sql_ident(f"{cte_name}__{port.name}")
         col_ident = _sql_ident(port.name)
         port_info = ValueInfo(classify_datatype(port.datatype))
@@ -5573,6 +6031,7 @@ def _lower_node_chain(
     mapplet_plans: Mapping[str, _ResolvedMappletPlan] | None = None,
     cte_prefix: str = "",
     skip_null_input_rows: bool = True,
+    own_table: OwnTable | None = None,
 ) -> tuple[
     list[CteBlock],
     dict[tuple[str, str], tuple[str, str]],
@@ -5613,7 +6072,11 @@ def _lower_node_chain(
         if ntype == "Source Definition":
             continue
 
-        if ntype == "Sequence" or ntype == "Sequence Generator":
+        if ntype in SEQUENCE_TYPES and own_table is not None and inst_name in own_table.sequences:
+            # The transformation that reads NEXTVAL numbers its input rows.
+            continue
+
+        if ntype in SEQUENCE_TYPES:
             for p in node.ports:
                 port_locations[(inst_name, p.name)] = (
                     current_stream_cte or "",
@@ -6306,9 +6769,59 @@ def _lower_node_chain(
                 ctes.append(skip_cte)
                 base_up = skip_cte.name
 
+        numbered = {
+            to_f: src_i
+            for to_f, (src_i, _) in conns_in.items()
+            if own_table is not None and src_i in own_table.sequences
+        }
         order_by = _recorded_order_by(
-            mapping, node, in_map, project_config=project_config, diagnostics=diagnostics
+            mapping,
+            node,
+            {f: col for f, col in in_map.items() if f not in numbered},
+            project_config=project_config,
+            diagnostics=diagnostics,
         )
+        if own_table is not None and order_by is not None:
+            for seq_name in sorted(set(numbered.values())):
+                seq_col = _unique_internal_col(
+                    _sql_ident(f"inf_{seq_name}_nextval"), {c.lower() for c in in_map.values()}
+                )
+                ctes.append(
+                    _number_rows(
+                        mapping,
+                        own_table.sequences[seq_name],
+                        own_table,
+                        order_by=order_by,
+                        upstream_cte=base_up,
+                        column=seq_col,
+                        cte_name=_unique_cte(f"{inst_name}_{seq_name}"),
+                        diagnostics=diagnostics,
+                    )
+                )
+                base_up = ctes[-1].name
+                for to_f in (f for f, name in numbered.items() if name == seq_name):
+                    in_map[to_f] = seq_col
+                    in_types[to_f] = ValueInfo(ValueType.NUMERIC)
+
+        # A mapplet's macro cannot join, so it keeps the TODO placeholder.
+        if ntype == "Expression" and skip_null_input_rows:
+            lkp_ctes, node, in_map, in_types = _hoist_unconnected_lookups(
+                mapping,
+                node,
+                own=own_table,
+                unique_cte=_unique_cte,
+                upstream_cte=base_up,
+                incoming_map=in_map,
+                in_types=in_types,
+                typeflow=typeflow,
+                source_dialect=source_dialect,
+                target_dialect=target_dialect,
+                project_config=project_config,
+                diagnostics=diagnostics,
+            )
+            ctes.extend(lkp_ctes)
+            if lkp_ctes:
+                base_up = lkp_ctes[-1].name
         if ntype == "Expression" and order_by is not None:
             state_ctes, node, in_map, in_types = _lower_row_state(
                 mapping,
@@ -7270,12 +7783,40 @@ def _generate_target_branch_sql(
         diagnostics=diagnostics,
     )
     nodes_by_name = {n.instance_name: n for n in mapping.nodes}
+    mat_overrides = project_config.overrides.materialization_overrides
+    explicit_mat_override = (
+        proposed.model_name in mat_overrides
+        or _sql_ident(target_node.transformation_name) in mat_overrides
+        or proposal.approval_status == "MODIFIED"
+    )
+    write_mode = _resolve_write_mode(
+        mapping,
+        target_node,
+        all_branch_nodes,
+        nodes_by_name,
+        list(
+            dict.fromkeys(
+                _sql_ident(c.to_field)
+                for c in mapping.connectors
+                if c.to_instance == target_node.instance_name
+            )
+        ),
+        proposed.materialization,
+        explicit_materialization_override=explicit_mat_override,
+    )
+    own_table = _own_table(
+        mapping, target_node, write_mode, target_dialect=target_dialect, config=project_config
+    )
+    sequence_problems = _plan_sequences(
+        mapping, branch_nodes, target_node, own_table, project_config.overrides
+    )
     model_blockers = _branch_blockers(
         mapping,
         branch_nodes,
         nodes_by_name,
         mapplet_plans=mapplet_plans,
         row_order=project_config.overrides.row_order,
+        sequence_problems=sequence_problems,
     )
     diagnostics.extend(model_blockers)
 
@@ -7343,6 +7884,7 @@ def _generate_target_branch_sql(
         initial_ctes=initial_ctes,
         initial_port_locations=initial_port_locations,
         initial_cte_available=initial_cte_available,
+        own_table=own_table,
         initial_stream_cte=initial_stream_cte,
         reported_source_blockers=reported_source_blockers,
         mapplet_plans=mapplet_plans,
@@ -7445,8 +7987,49 @@ def _generate_target_branch_sql(
             if ctes:
                 _append_cte_todo(ctes[0], mismatch_reason)
 
-    avail_final = cte_available.get(final_from, {})
+    avail_final = dict(cte_available.get(final_from, {}))
     target_conns = incoming_conns.get(target_node.instance_name, {})
+    for plan in own_table.sequences.values():
+        if plan.receiver != target_node.instance_name:
+            continue
+        order_by = _recorded_order_by(
+            mapping,
+            target_node,
+            {
+                f: avail_final.get(pair) or port_locations.get(pair, ("", _sql_ident(pair[1])))[1]
+                for f, pair in target_conns.items()
+                if pair[0] not in own_table.sequences
+            },
+            project_config=project_config,
+            diagnostics=diagnostics,
+        )
+        if order_by is None:
+            continue
+        number_col = _unique_internal_col(
+            _sql_ident(f"inf_{plan.instance}_nextval"), {c.lower() for c in avail_final.values()}
+        )
+        ctes.append(
+            _number_rows(
+                mapping,
+                plan,
+                own_table,
+                order_by=order_by,
+                upstream_cte=final_from,
+                column=number_col,
+                cte_name=_unique_internal_col(
+                    _sql_ident(f"{target_node.instance_name}_{plan.instance}"),
+                    {c.name.lower() for c in ctes},
+                ),
+                diagnostics=diagnostics,
+            )
+        )
+        final_from = ctes[-1].name
+        for pair in target_conns.values():
+            if pair[0] == plan.instance:
+                avail_final[pair] = number_col
+                tf.set_port(pair[0], pair[1], ValueInfo(ValueType.NUMERIC))
+    if own_table.used:
+        ctes.insert(0, own_table.block(target_dialect))
     final_projections: list[str] = []
 
     for tfield in target_node.ports:
@@ -7528,21 +8111,6 @@ def _generate_target_branch_sql(
     if not final_projections:
         final_projections = ["*"]
 
-    mat_overrides = project_config.overrides.materialization_overrides
-    explicit_mat_override = (
-        proposed.model_name in mat_overrides
-        or _sql_ident(target_node.transformation_name) in mat_overrides
-        or proposal.approval_status == "MODIFIED"
-    )
-    write_mode = _resolve_write_mode(
-        mapping,
-        target_node,
-        all_branch_nodes,
-        nodes_by_name,
-        [_sql_ident(f) for f in target_conns],
-        proposed.materialization,
-        explicit_materialization_override=explicit_mat_override,
-    )
     for reason in write_mode.blockers:
         diagnostics.append(_blocker(mapping, target_node.instance_name, reason))
         if ctes:
@@ -8355,6 +8923,7 @@ class DeterministicConversionEngine:
             body = render_template(
                 "snapshot_model.sql.j2",
                 snapshot_name=snapshot_name,
+                target_schema=project_config.overrides.snapshot_schema or "snapshots",
                 unique_key=unique_key,
                 check_cols=check_cols,
                 upstream_model=pm.upstream_refs[0] if pm.upstream_refs else pm.model_name,

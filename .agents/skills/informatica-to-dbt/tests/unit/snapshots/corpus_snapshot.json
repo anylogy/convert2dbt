@@ -391,73 +391,81 @@
           "mappings": {
             "LES/m_LESRPT_Load_LESC": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESD": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESL": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 4,
-                "INF-GEN-006:ERROR": 6
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 6,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESM": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 3
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 3,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESR": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESS": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 17,
-                "INF-GEN-006:ERROR": 7
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 7,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LEST": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESU": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
@@ -524,73 +532,81 @@
           "mappings": {
             "LES/m_LESRPT_Load_LESC": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESD": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESL": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 4,
-                "INF-GEN-006:ERROR": 6
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 6,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESM": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 3
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 3,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESR": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESS": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 17,
-                "INF-GEN-006:ERROR": 7
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 7,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LEST": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },
             "LES/m_LESRPT_Load_LESU": {
               "diagnostics": {
-                "INF-GEN-001:ERROR": 1,
                 "INF-GEN-001:INFO": 1,
                 "INF-GEN-001:WARNING": 5,
-                "INF-GEN-006:ERROR": 5
+                "INF-GEN-004:WARNING": 1,
+                "INF-GEN-006:ERROR": 5,
+                "INF-GEN-030:WARNING": 1
               },
               "status": "PARTIAL"
             },

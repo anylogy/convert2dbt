@@ -9,6 +9,7 @@ from typing import Any
 import duckdb
 import pytest
 import sqlglot
+from pydantic import ValidationError
 from test_deterministic_duckdb import _a, _c, _compile, _mapping, _src, _tgt
 
 from odi2dbt.convert.blocking import TODO_MARKER
@@ -48,8 +49,10 @@ def _scd(city_role: str | None = "IR", **options: str) -> MappingIR:
     return _mapping([_src("CUST", _a("ID", "NUMBER", 10), _a("CITY")), target], [_c("CUST", "DIM_CUST")])
 
 
-def _convert(m: MappingIR, entry: dict[str, Any] | None, dialect: str = "oracle") -> Any:
-    ov = OverridesConfig(scd2_targets={"DIM_CUST": entry} if entry else {})
+def _convert(
+    m: MappingIR, entry: dict[str, Any] | None, dialect: str = "oracle", **overrides: Any
+) -> Any:
+    ov = OverridesConfig(scd2_targets={"DIM_CUST": entry} if entry else {}, **overrides)
     prop = build_hierarchy_proposal(m, target_dialect=dialect, overrides=ov)
     cfg = ProjectConfig(target_dialect=dialect, overrides=ov)
     res = DeterministicOdiEngine().convert(m, prop, cfg)
@@ -68,6 +71,19 @@ def test_recorded_history_table_converts() -> None:
         assert TODO_MARKER not in files[name]
     for name in ("dim_cust", "dim_cust__scd2_input"):
         sqlglot.parse_one(_compile(files[name]), read="oracle")
+
+
+def test_snapshot_schema_can_be_chosen() -> None:
+    def target_schema(**overrides: Any) -> str:
+        snap = _convert(_scd(), ENTRY, **overrides)[-1]["snp_dim_cust"]
+        return next(x for x in snap.splitlines() if "target_schema" in x).strip()
+
+    assert target_schema() == "target_schema='snapshots_fld',"
+    assert target_schema(snapshot_schema="dwh_hist") == "target_schema='dwh_hist',"
+    assert target_schema(snapshot_schema="{{target.schema}}") == "target_schema=target.schema,"
+    for bad in ("", "a.b", "x'y", "{{ env_var('X') }}"):
+        with pytest.raises(ValidationError):
+            OverridesConfig(snapshot_schema=bad)
 
 
 def test_input_and_view_run() -> None:
@@ -133,7 +149,7 @@ def test_dbt_builds_versions_from_changed_rows(tmp_path: Path) -> None:
     """Two real dbt runs: a changed row closes its version, an unchanged one stays as it is."""
     dbt = find_dbt_executable()
     assert dbt is not None, "dbt-core v1 must be installed (#4)"
-    _, _, files = _convert(_scd(), ENTRY, "duckdb")
+    _, _, files = _convert(_scd(), ENTRY, "duckdb", snapshot_schema="{{ target.schema }}")
     project = tmp_path / "p"
     for folder in ("models", "snapshots"):
         (project / folder).mkdir(parents=True)

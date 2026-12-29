@@ -31,8 +31,10 @@ Recomputing the hashes by hand does not help: the signature covers them.
 | `datatype_overrides` | `{<Informatica datatype>: <target SQL type>}` | The target type for an Informatica datatype, for example `{"xmltype": "text"}`. A datatype with no built-in mapping is blocked (`INF-GEN-006`) until you set one here. |
 | `session_variants` | `{"<FOLDER>/<mapping>": <session name>}` | Which session's overrides apply when one mapping runs in several sessions with conflicting settings (`INF-ANA-002`, `INF-GEN-023`). |
 | `row_order` | `{"<FOLDER>/<mapping>/<transformation>": [<input port> [asc \| desc], ...]}` | The order in which PowerCenter fed rows to an Expression or Aggregator (`INF-GEN-006`). See below. |
+| `sequences` | `{"<FOLDER>/<mapping>/<Sequence Generator>": {next_value: <number>}}` | The number a Sequence Generator gives next, so that the model can continue from its target table (`INF-GEN-006`). See below. |
 | `fixed_width_sources` | `["<FOLDER>/<source>", ...]` | Fixed-width or COBOL source files that Oracle reads as text, so that dbt keeps the mapping logic instead of offloading it (`INF-ANA-003`). See below. |
 | `scd2_targets` | `{"<FOLDER>/<mapping>/<target instance>": {<role>: <column>, ...} \| false}` | The role of every column of an SCD Type 2 history table, so that a dbt snapshot keeps its history. `false` records that the target is not a history table. |
+| `snapshot_schema` | A schema name, or `"{{ target.schema }}"` | The schema that holds the dbt snapshots of SCD Type 2 tables; on Oracle it is a user that must already exist, with quota and grants for the dbt user. `"{{ target.schema }}"` keeps them next to the other models, so no extra user is needed. Default: `snapshots`. |
 | `run_id_var` | `<dbt_var_name>` (matching `[A-Za-z_][A-Za-z0-9_]*`) | Opt-in dbt var name carrying a numeric run id for `$PMWorkflowRunId` (`INF-GEN-006`). When omitted, `$PMWorkflowRunId` stays `'{{ invocation_id }}'` and numeric uses fail closed. |
 | `session_timezone` | An IANA time zone name, for example `Europe/Istanbul` | The time zone of the PowerCenter node, which `SESSSTARTTIME` uses. Without it, `SESSSTARTTIME` blocks (`INF-GEN-006`). |
 | `command_overrides` | `{"<FOLDER>/<workflow>/<task instance>": <shell command>}` | The reviewed replacement for a PowerCenter Command task (`INF-DAG-007`). Without an entry, the DAG task fails closed. |
@@ -89,7 +91,7 @@ Before you record an order:
 - `NULL` sorts as the highest value, like a Sorter with its default setting. Text sorts by the database's collation, which can differ from the session sort order.
 - A session with several pipeline partitions kept separate variable values per partition. The converted model uses one sequence over all rows.
 
-A mapping with a `row_order` or `scd2_targets` entry is always converted by the deterministic engine, never by the LLM engine.
+A mapping with a `row_order`, `sequences` or `scd2_targets` entry is always converted by the deterministic engine, never by the LLM engine.
 
 ### Fixed-Width Sources (`fixed_width_sources`)
 
@@ -111,6 +113,32 @@ Check these points before you list a source:
 `propose` and `convert` stop with the reason when a listed source has `OCCURS`, packed or binary fields, an unknown code page, or is read together with another source.
 A mapping that also writes a fixed-width file stays offloaded.
 
+### Sequence Generators (`sequences`)
+
+PowerCenter keeps the next number of a sequence in its repository, where dbt cannot read or write it.
+With an entry, the model continues from the numbers that its own target table already holds:
+
+```yaml
+sequences:
+  "HR/m_load_dim/SEQTRANS": {next_value: 180667}
+row_order:
+  "HR/m_load_dim/exp_final": [EMP_ID]
+```
+
+- `next_value` is the Current Value in the PowerCenter repository at cutover. The value in the export can be old, so ask for the live one.
+- Each run starts at `next_value` or one step after the highest number in the target, whichever is higher.
+- `row_order` says which row gets which number. Use the key of the transformation that reads `NEXTVAL`. When `NEXTVAL` goes straight to a target, use the key of the target instance and its column names.
+- A sequence with `Reset = YES` starts every run at `next_value` and does not read the target.
+
+Check these points with the user (`INF-GEN-031`):
+
+- The numbers are unique, but they can differ from PowerCenter's, which also skips numbers for rows it drops later and between runs.
+- Load the existing rows into the dbt table before the first run.
+- If the rows with the highest numbers are deleted from the target, a later run gives those numbers again.
+- The model does not check the sequence's End Value.
+
+These stay blocked: a shared or reusable sequence, `Cycle = YES`, a negative step, `CURRVAL`, a sequence that feeds several transformations or targets, a target that is rebuilt on every run, and a number that no numeric target column stores unchanged.
+
 ### SCD Type 2 Tables (`scd2_targets`)
 
 A target that looks like a history table is blocked (`INF-GEN-006`) until you record it.
@@ -128,6 +156,7 @@ Check these points with the user, because the result differs from the legacy loa
 
 - Versions start and end at the time of the dbt snapshot run, not at a date from the source.
 - History starts empty. Load the legacy history into the snapshot table before the first run.
+- The snapshot table is in the schema that `snapshot_schema` names.
 - The surrogate key becomes the snapshot's text id (`dbt_scd_id`). Fact tables that store the old key must be rebuilt on the new one.
 - The input uses the logic for new keys. If the mapping calculates a changed row differently, do not record the target.
 - A column that the legacy load overwrites in place has no role. In `tracked` it adds versions the legacy table did not have; the alternative is to leave the target blocked.

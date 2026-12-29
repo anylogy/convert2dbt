@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from inf2dbt.core.scd2 import Scd2Target
+from inf2dbt.core.scd2 import Scd2Target, check_snapshot_schema
 from inf2dbt.models.ir import MappletIR
 from inf2dbt.models.proposal import Materialization, ModelLayer, check_timezone
 
@@ -54,6 +54,14 @@ class Scd2Entry(Scd2Target):
     replaced_instances: list[str] = Field(default_factory=list)
 
 
+class SequenceEntry(BaseModel):
+    """A ``sequences`` entry: the number a Sequence Generator would give next."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    next_value: int = Field(ge=0, strict=True)
+
+
 class LlmGatewayConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -87,9 +95,12 @@ class OverridesConfig(BaseModel):
     row_order: dict[str, list[str]] = Field(default_factory=dict)
     fixed_width_sources: list[str] = Field(default_factory=list)
     scd2_targets: dict[str, Scd2Entry | Literal[False]] = Field(default_factory=dict)
+    sequences: dict[str, SequenceEntry] = Field(default_factory=dict)
     run_id_var: str | None = None
     # Time zone of the PowerCenter node, for SESSSTARTTIME.
     session_timezone: str | None = None
+    # Schema (on Oracle: user) that holds the dbt snapshots of SCD Type 2 targets.
+    snapshot_schema: str | None = None
 
     @field_validator("fixed_width_sources")
     @classmethod
@@ -127,6 +138,18 @@ class OverridesConfig(BaseModel):
             parse_row_order(entries)
         return value
 
+    @field_validator("sequences")
+    @classmethod
+    def _validate_sequences(cls, value: dict[str, SequenceEntry]) -> dict[str, SequenceEntry]:
+        for key in value:
+            parts = key.split("/")
+            if len(parts) != 3 or not all(part.strip() for part in parts):
+                raise ValueError(
+                    "sequences keys must be '<FOLDER>/<mapping>/<Sequence Generator>', "
+                    f"got {key!r}"
+                )
+        return value
+
     @field_validator("run_id_var")
     @classmethod
     def _validate_run_id_var(cls, value: str | None) -> str | None:
@@ -144,6 +167,11 @@ class OverridesConfig(BaseModel):
     @classmethod
     def _validate_session_timezone(cls, value: str | None) -> str | None:
         return None if value is None else check_timezone(value, "session_timezone")
+
+    @field_validator("snapshot_schema")
+    @classmethod
+    def _validate_snapshot_schema(cls, value: str | None) -> str | None:
+        return None if value is None else check_snapshot_schema(value)
 
     @field_validator("command_overrides")
     @classmethod

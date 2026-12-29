@@ -2,10 +2,12 @@
 
 PowerCenter evaluates the variable ports of an Expression top to bottom for each row and keeps
 their values for the next row. SQL has no such order, so this module only runs when a reviewer
-recorded the input row order in ``overrides.yml`` ``row_order``. It rewrites three shapes:
+recorded the input row order in ``overrides.yml`` ``row_order``. It rewrites these shapes:
 
 - a read of a variable declared later (its previous-row value): ``lag``;
 - a counter ``IIF(ISNULL(v) OR v = 0, n, v + n)``: ``row_number``;
+- the same counter with a start that is an expression, such as ``MAX_KEY + 1``: the first row
+  with a start that is not NULL or 0 starts it, and later rows count on from there;
 - an ``IIF``/``DECODE`` tree whose leaves set the variable, keep it, or add to it: every row that
   sets the variable starts an island, and later rows of the island carry or add to its value.
 
@@ -56,6 +58,19 @@ class CounterItem:
 
 
 @dataclass(frozen=True)
+class StartedCounterItem:
+    """``start`` on the first row where it is not NULL or 0, then ``+ step`` on every row."""
+
+    port: PortIR
+    start: str
+    step: int
+
+    @property
+    def symbol(self) -> str:
+        return self.port.name
+
+
+@dataclass(frozen=True)
 class CarryItem:
     """Informatica expressions for: does this row set the port, to what, and what does it add."""
 
@@ -83,7 +98,7 @@ class CarryItem:
         return all(_unwrap(leaf).upper() == "NULL" for leaf in _result_leaves(self.set_value))
 
 
-StateItem = LagItem | CounterItem | CarryItem
+StateItem = LagItem | CounterItem | StartedCounterItem | CarryItem
 
 
 @dataclass(frozen=True)
@@ -248,7 +263,7 @@ def _increment(text: str, port: PortIR, exact_inputs: dict[str, PortIR]) -> str:
     return amount if sign == "+" else f"(0 - {amount})"
 
 
-def _counter(expr: str, port: PortIR) -> CounterItem | None:
+def _counter(expr: str, port: PortIR) -> CounterItem | StartedCounterItem | None:
     """Match ``IIF(ISNULL(v) OR v = 0, n, v + n)``; v starts at 0, so row k gets n * k.
 
     The start may differ from the step because the first test holds only on the first row.
@@ -264,9 +279,42 @@ def _counter(expr: str, port: PortIR) -> CounterItem | None:
     if not terms <= {f"isnull({me})", f"{me}=0"} or f"{me}=0" not in terms:
         return None
     step = re.fullmatch(rf"{re.escape(me)} ?\+ ?(\d+)", nxt)
-    if step is None or not _INT_RE.fullmatch(start) or int(start) < 1:
+    if step is None or int(step.group(1)) < 1:
         return None
-    return CounterItem(port, int(start), int(step.group(1)))
+    if _INT_RE.fullmatch(start):
+        return CounterItem(port, int(start), int(step.group(1))) if int(start) >= 1 else None
+    if len(terms) != 2 or me in _idents(start):
+        # Without ISNULL a NULL start would stay NULL instead of starting again.
+        return None
+    return StartedCounterItem(port, call[1][1], int(step.group(1)))
+
+
+def _use_original(variables: list[PortIR]) -> list[PortIR]:
+    """Replace reads of a plain copy's previous value with the variable it copies.
+
+    ``v_PREV = v`` declared after ``v`` holds, until its own turn, what ``v`` had on the previous
+    row. Up to and including ``v``, reading either one gives the same value.
+    """
+    out = list(variables)
+    index = {p.name.lower(): i for i, p in enumerate(variables)}
+    for j, copy in enumerate(variables):
+        i = index.get(strip_comments(copy.expression or "").lower(), j)
+        if i >= j:
+            continue
+        original = variables[i]
+        same_type = (copy.datatype, copy.precision, copy.scale) == (
+            original.datatype,
+            original.precision,
+            original.scale,
+        )
+        if not same_type:
+            continue
+        for k in range(i + 1):
+            text = strip_comments(out[k].expression or "")
+            if copy.name.lower() in _idents(text):
+                text = _rename(text, {copy.name.lower(): original.name})
+                out[k] = out[k].model_copy(update={"expression": text})
+    return out
 
 
 def plan_row_state(node: NodeIR, *, oracle: bool = False) -> RowStatePlan:
@@ -283,9 +331,10 @@ def plan_row_state(node: NodeIR, *, oracle: bool = False) -> RowStatePlan:
     taken = {p.name.lower() for p in node.ports}
     if len(index) != len(variables):
         raise RowStateError("two variable ports have the same name")
+    variables = _use_original(variables)
 
     lags: dict[str, LagItem] = {}
-    carries: dict[str, CounterItem | CarryItem] = {}
+    carries: dict[str, CounterItem | StartedCounterItem | CarryItem] = {}
     exprs: dict[str, str] = {}
     needs: dict[str, set[str]] = {}
     for i, port in enumerate(variables):
@@ -377,7 +426,7 @@ def _refuse_booleans(
     variables: list[PortIR],
     stored: set[str],
     exprs: dict[str, str],
-    carries: dict[str, CounterItem | CarryItem],
+    carries: dict[str, CounterItem | StartedCounterItem | CarryItem],
 ) -> None:
     """Outside Oracle, TRUE/FALSE are SQL booleans, which cannot follow the initial value 0."""
     for port in variables:
@@ -404,7 +453,7 @@ def _refuse_visible_empty_strings(
     node: NodeIR,
     exprs: dict[str, str],
     lags: dict[str, LagItem],
-    carries: dict[str, CounterItem | CarryItem],
+    carries: dict[str, CounterItem | StartedCounterItem | CarryItem],
 ) -> None:
     """Oracle stores '' as NULL, so refuse where the initial '' of a string could be told apart.
 

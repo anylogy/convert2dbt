@@ -2,7 +2,7 @@
 
 {% raw %}{{{% endraw %}
     config(
-        target_schema='snapshots',
+        target_schema={% if target_schema == "{{ target.schema }}" %}target.schema{% else %}{{ target_schema | jinja_str }}{% endif %},
         unique_key={{ unique_key | tojson }},
         strategy='check',
         check_cols={{ check_cols | tojson if check_cols is defined and check_cols else "'all'" }}

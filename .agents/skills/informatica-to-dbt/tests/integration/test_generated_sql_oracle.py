@@ -6,6 +6,7 @@ does too. CI runs Oracle 23, which accepts a BOOLEAN column; the site runs 19c, 
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -28,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "unit"))
 import test_fixed_width_split as fixed_width  # noqa: E402
 import test_row_order as row_order  # noqa: E402
 import test_scd2_targets as scd2  # noqa: E402
+import test_unconnected_lookups_sequences as keys  # noqa: E402
 from test_issue38_transformations import _render_sql  # noqa: E402
 
 from inf2dbt.convert.expr_translator import translate_expression  # noqa: E402
@@ -215,29 +217,44 @@ def test_fixed_width_columns_decode_like_duckdb_on_oracle(
     assert _rows(results["oracle"]) == _rows(results["duckdb"], blank_is_null=True)
 
 
-def test_scd2_snapshot_keeps_history_on_oracle(
-    oracle: tuple[OracleConfig, Any, str, str], tmp_path: Path
-) -> None:
-    """Two dbt builds: a changed row closes its version, an unchanged one stays as it is."""
-    cfg, conn, schema, password = oracle
-    with conn.cursor() as cur:
-        # Oracle has no schema without a user, so a DBA creates the snapshot schema first.
-        cur.execute(
-            "CREATE USER IF NOT EXISTS snapshots NO AUTHENTICATION QUOTA UNLIMITED ON users"
-        )
-        cur.execute("DROP TABLE IF EXISTS snapshots.snp_dim_cust")
-        for action in ("CREATE", "ALTER", "DROP", "INSERT", "UPDATE", "DELETE", "SELECT"):
-            cur.execute(f"GRANT {action} ANY TABLE TO {schema}")
-    _, files = scd2._convert(scd2._mapping(), scd2.ENTRY, "oracle")
-    project = tmp_path / "p"
-    for folder in ("models", "snapshots"):
-        (project / folder).mkdir(parents=True)
-    (project / "dbt_project.yml").write_text("name: p\nversion: '1.0'\nprofile: p\n")
+def _write_profile(project: Path, cfg: OracleConfig, schema: str, password: str) -> None:
     (project / "profiles.yml").write_text(
         f"p:\n  target: t\n  outputs:\n    t: {{type: oracle, user: {schema}, "
         f"password: {password}, database: {cfg.database}, schema: {schema}, "
         f"connection_string: '{cfg.dsn}', threads: 1}}\n"
     )
+
+
+def _dbt_build(cfg: OracleConfig, project: Path) -> None:
+    run = subprocess.run(
+        [
+            cfg.dbt_executable,
+            "build",
+            "--project-dir",
+            str(project),
+            "--profiles-dir",
+            str(project),
+        ],
+        env=oracle_dbt_env(),
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stdout
+
+
+def test_scd2_snapshot_keeps_history_on_oracle(
+    oracle: tuple[OracleConfig, Any, str, str], tmp_path: Path
+) -> None:
+    """Two dbt builds: a changed row closes its version, an unchanged one stays as it is."""
+    cfg, conn, schema, password = oracle
+    _, files = scd2._convert(
+        scd2._mapping(), scd2.ENTRY, "oracle", snapshot_schema="{{ target.schema }}"
+    )
+    project = tmp_path / "p"
+    for folder in ("models", "snapshots"):
+        (project / folder).mkdir(parents=True)
+    (project / "dbt_project.yml").write_text("name: p\nversion: '1.0'\nprofile: p\n")
+    _write_profile(project, cfg, schema, password)
     (project / "models" / "int_dim_cust__staged.sql").write_text(f"select * from {schema}.cust")
     for name in ("dim_cust", "dim_cust__scd2_input"):
         (project / "models" / f"{name}.sql").write_text(files[name])
@@ -245,20 +262,7 @@ def test_scd2_snapshot_keeps_history_on_oracle(
 
     def build(rows: list[tuple[int, str]]) -> list[tuple[Any, ...]]:
         _create(conn, "cust", "cust_id number(10), city varchar2(50)", rows)
-        run = subprocess.run(
-            [
-                cfg.dbt_executable,
-                "build",
-                "--project-dir",
-                str(project),
-                "--profiles-dir",
-                str(project),
-            ],
-            env=oracle_dbt_env(),
-            capture_output=True,
-            text=True,
-        )
-        assert run.returncode == 0, run.stdout
+        _dbt_build(cfg, project)
         rows = _fetch(
             conn,
             "select cust_id, city, current_flag, extract(year from eff_end_date) "
@@ -266,16 +270,83 @@ def test_scd2_snapshot_keeps_history_on_oracle(
         )
         return [(i, city, flag, year == 2400) for i, city, flag, year in rows]
 
-    try:
-        assert build([(1, "oslo"), (2, "rome")]) == [
-            (1, "OSLO", "Y", True),
-            (2, "ROME", "Y", True),
-        ]
-        assert build([(1, "paris"), (2, "rome")]) == [
-            (1, "OSLO", "N", False),
-            (1, "PARIS", "Y", True),
-            (2, "ROME", "Y", True),
-        ]
-    finally:
+    assert build([(1, "oslo"), (2, "rome")]) == [
+        (1, "OSLO", "Y", True),
+        (2, "ROME", "Y", True),
+    ]
+    assert build([(1, "paris"), (2, "rome")]) == [
+        (1, "OSLO", "N", False),
+        (1, "PARIS", "Y", True),
+        (2, "ROME", "Y", True),
+    ]
+
+
+def test_unconnected_lookup_matches_duckdb(oracle: tuple[OracleConfig, Any, str, str]) -> None:
+    _, conn, _, _ = oracle
+    m = keys._mapping(
+        [
+            ("NAME", "IIF(N > 1, :LKP.LKP_DIM(K, N + 1), 'skipped')", "string"),
+            ("v_KEY", "IIF(ISNULL(v_PREV) OR v_PREV = 0, N + 1, v_KEY + 1)", "decimal"),
+            ("v_PREV", "v_KEY", "decimal"),
+            ("KEY", "v_KEY", "decimal"),
+        ],
+        keys._dim_lookup(),
+        load="YES",
+    )
+    order = {"row_order": {keys.EXP: ["ID"]}}
+
+    def run(statement: str) -> Any:
         with conn.cursor() as cur:
-            cur.execute("DROP TABLE IF EXISTS snapshots.snp_dim_cust")
+            cur.execute(statement.replace("table if exists tgt", "table if exists tgt purge"))
+            return cur.fetchall() if cur.description else None
+
+    for table in ("dim", "tgt"):
+        run(f"drop table if exists {table}")
+    run(keys.DIM.split(";")[0])
+    for row in ("'a', 1, 'low'", "'a', 3, 'mid'", "'a', 8, 'top'", "'b', 2, null"):
+        run(f"insert into dim values ({row})")
+    _, sql = keys._convert(m, "oracle", **order)
+    on_oracle = keys._load(run, sql, [keys.RUN_1], dual=" from dual")
+    _, sql = keys._convert(m, "duckdb", **order)
+    assert _rows(on_oracle[0]) == _rows(keys._duck(sql, [keys.RUN_1], keys.DIM)[0])
+    assert [r[1] for r in on_oracle[0]] == ["mid", None, "skipped"]
+
+
+def test_keys_and_sequence_continue_across_dbt_runs(
+    oracle: tuple[OracleConfig, Any, str, str], tmp_path: Path
+) -> None:
+    """The second dbt run reads the highest key and number that the first one stored."""
+    cfg, conn, schema, password = oracle
+    m = keys._mapping(
+        [
+            *[(n, e, "decimal") for n, e in keys.MAX_KEY],
+            ("KEY", "NVL(v_KEY, 100 + ID)", "decimal"),
+        ],
+        keys._max_lookup(),
+        links=keys.THROUGH_T,
+    )
+    res, sql = keys._convert(
+        m,
+        "oracle",
+        row_order={keys.EXP: ["ID"]},
+        sequences={keys.SEQ: {"next_value": 50}},
+    )
+    assert res.status == "CONVERTED"
+    staged = re.findall(r"ref\('(\w+)'\)", sql)[0]
+    project = tmp_path / "p"
+    (project / "models").mkdir(parents=True)
+    (project / "dbt_project.yml").write_text("name: p\nversion: '1.0'\nprofile: p\n")
+    _write_profile(project, cfg, schema, password)
+    (project / "models" / f"{staged}.sql").write_text(f"select * from {schema}.src")
+    (project / "models" / "tgt.sql").write_text(sql)
+
+    def build(rows: list[tuple[int, str, int]]) -> list[tuple[Any, ...]]:
+        _create(conn, "src", "id number(10), k varchar2(9), n number(9)", rows)
+        _dbt_build(cfg, project)
+        return _rows(_fetch(conn, "select id, key, seq_no from tgt order by id"))
+
+    with conn.cursor() as cur:
+        cur.execute("drop table if exists tgt purge")
+    first = [(1, 101, 50), (2, 102, 51), (3, 103, 52)]
+    assert build([(2, "b", 5), (1, "a", 5), (3, "a", 1)]) == first
+    assert build([(5, "a", 9), (4, "b", 0)]) == [*first, (4, 104, 53), (5, 105, 54)]

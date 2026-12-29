@@ -58,15 +58,9 @@ def test_scd2_snapshot_keeps_history_on_oracle(
 ) -> None:
     """Two dbt builds: a changed row closes its version, an unchanged one stays as it is."""
     cfg, conn, schema, password = oracle
-    with conn.cursor() as cur:
-        # Oracle has no schema without a user, so a DBA creates the snapshot schema first.
-        cur.execute(
-            "CREATE USER IF NOT EXISTS snapshots_fld NO AUTHENTICATION QUOTA UNLIMITED ON users"
-        )
-        cur.execute("DROP TABLE IF EXISTS snapshots_fld.snp_dim_cust")
-        for action in ("CREATE", "ALTER", "DROP", "INSERT", "UPDATE", "DELETE", "SELECT"):
-            cur.execute(f"GRANT {action} ANY TABLE TO {schema}")
-    _, _, files = scd2._convert(scd2._scd(), scd2.ENTRY, "oracle")
+    _, _, files = scd2._convert(
+        scd2._scd(), scd2.ENTRY, "oracle", snapshot_schema="{{ target.schema }}"
+    )
     project = tmp_path / "p"
     for folder in ("models", "snapshots"):
         (project / folder).mkdir(parents=True)
@@ -104,16 +98,12 @@ def test_scd2_snapshot_keeps_history_on_oracle(
         )
         return [(i, city, flag, year == 2400) for i, city, flag, year in rows]
 
-    try:
-        assert build([(1, "oslo"), (2, "rome")]) == [
-            (1, "OSLO", 1, True),
-            (2, "ROME", 1, True),
-        ]
-        assert build([(1, "paris"), (2, "rome")]) == [
-            (1, "OSLO", 0, False),
-            (1, "PARIS", 1, True),
-            (2, "ROME", 1, True),
-        ]
-    finally:
-        with conn.cursor() as cur:
-            cur.execute("DROP TABLE IF EXISTS snapshots_fld.snp_dim_cust")
+    assert build([(1, "oslo"), (2, "rome")]) == [
+        (1, "OSLO", 1, True),
+        (2, "ROME", 1, True),
+    ]
+    assert build([(1, "paris"), (2, "rome")]) == [
+        (1, "OSLO", 0, False),
+        (1, "PARIS", 1, True),
+        (2, "ROME", 1, True),
+    ]

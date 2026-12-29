@@ -26,6 +26,20 @@ _COLUMN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_$#]*")
 # The value lands in generated SQL, which dbt renders as Jinja.
 _FLAG_VALUE_RE = re.compile(r"[A-Za-z0-9_ .+-]{1,30}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_SCHEMA_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,127}")
+TARGET_SCHEMA = "{{ target.schema }}"
+
+
+def check_snapshot_schema(value: str) -> str:
+    """Return a valid `snapshot_schema`: a plain schema name or `{{ target.schema }}`."""
+    text = value.strip()
+    if re.fullmatch(r"\{\{\s*target\.schema\s*\}\}", text):
+        return TARGET_SCHEMA
+    if not _SCHEMA_RE.fullmatch(text):
+        raise ValueError(
+            f"snapshot_schema must be a plain schema name or '{TARGET_SCHEMA}', got {value!r}"
+        )
+    return text
 
 
 class Scd2Target(BaseModel):
