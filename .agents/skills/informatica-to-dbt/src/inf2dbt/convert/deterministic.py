@@ -63,6 +63,14 @@ from inf2dbt.convert.mapplets import (
     resolve_mapplet_lookup,
     safe_macro_name,
 )
+from inf2dbt.convert.row_state import (
+    CarryItem,
+    CounterItem,
+    LagItem,
+    RowStateError,
+    is_string_port,
+    plan_row_state,
+)
 from inf2dbt.convert.typeflow import (
     MappingTypeFlow,
     ValueInfo,
@@ -91,7 +99,7 @@ from inf2dbt.ingest.session_overrides import (
     sanitize_sql_comment,
 )
 from inf2dbt.ingest.splitter import load_ir_mapplets
-from inf2dbt.models.config import ProjectConfig
+from inf2dbt.models.config import ProjectConfig, parse_row_order, row_order_key
 from inf2dbt.models.diagnostics import (
     ConversionDiagnostic,
     ConversionResult,
@@ -726,8 +734,13 @@ def _branch_blockers(
     nodes_by_name: dict[str, NodeIR],
     *,
     mapplet_plans: Mapping[str, _ResolvedMappletPlan] | None = None,
+    row_order: Mapping[str, Sequence[str]] | None = None,
 ) -> list[ConversionDiagnostic]:
-    """Return INF-GEN-006 errors for PowerCenter semantics this engine cannot reproduce."""
+    """Return INF-GEN-006 errors for PowerCenter semantics this engine cannot reproduce.
+
+    A stateful Expression with a recorded ``row_order`` is left to its lowerer, which blocks it
+    itself when the variables have a shape it cannot rewrite.
+    """
     diags: list[ConversionDiagnostic] = []
     in_branch = set(branch_nodes)
     for inst in branch_nodes:
@@ -772,15 +785,26 @@ def _branch_blockers(
     for _, diag in _input_default_blockers_for_branch(mapping, branch_nodes, nodes_by_name):
         diags.append(diag)
     for inst, port in detect_stateful_local_variables(mapping):
-        if inst in in_branch:
-            diags.append(
-                _blocker(
-                    mapping,
-                    inst,
-                    f"LOCAL VARIABLE '{port}' in '{inst}' keeps state across rows; "
-                    "it needs an explicit window-function rewrite.",
-                )
+        if inst not in in_branch:
+            continue
+        is_expression = nodes_by_name[inst].node_type == "Expression"
+        if is_expression and row_order_key(
+            mapping.folder_name, mapping.mapping_name, inst
+        ) in (row_order or {}):
+            continue
+        hint = (
+            " Record the input row order in overrides.yml row_order to convert it."
+            if is_expression
+            else ""
+        )
+        diags.append(
+            _blocker(
+                mapping,
+                inst,
+                f"LOCAL VARIABLE '{port}' in '{inst}' keeps state across rows; "
+                f"it needs an explicit window-function rewrite.{hint}",
             )
+        )
     persisted = {v.name.lstrip("$").lower() for v in mapping.variables if not v.is_param}
     seen_vars: set[str] = set()
     for inst in branch_nodes:
@@ -1798,6 +1822,233 @@ def _lower_expression_node(
         CteBlock(name=cte_name, sql=sql, comment=comment, output_cols=list(emitted_lower)),
         output_col_map,
     )
+
+
+def _recorded_order_by(
+    mapping: MappingIR,
+    node: NodeIR,
+    incoming_map: dict[str, str],
+    *,
+    project_config: ProjectConfig,
+    diagnostics: list[ConversionDiagnostic],
+) -> str | None:
+    """Return the ORDER BY list a reviewer recorded for this node's input rows, if any."""
+    key = row_order_key(mapping.folder_name, mapping.mapping_name, node.instance_name)
+    entries = project_config.overrides.row_order.get(key)
+    if entries is None:
+        return None
+    columns = {name.lower(): sql for name, sql in incoming_map.items()}
+    terms: list[str] = []
+    for order_key in parse_row_order(entries):
+        column = columns.get(order_key.port.lower())
+        if column is None or "TODO(inf2dbt)" in column:
+            diagnostics.append(
+                _blocker(
+                    mapping,
+                    node.instance_name,
+                    f"overrides.yml row_order[{key!r}] uses port '{order_key.port}', which has "
+                    "no converted input column.",
+                )
+            )
+            return None
+        terms.append(order_key.sql(column))
+    diagnostics.append(
+        ConversionDiagnostic.from_code(
+            "INF-GEN-024",
+            source_artifact=mapping.artifact_id,
+            node_name=node.instance_name,
+            message=(
+                f"'{node.instance_name}' uses the row order recorded in overrides.yml: "
+                f"{', '.join(entries)}. The result is only repeatable when these ports are "
+                "unique per input row."
+            ),
+        )
+    )
+    return ", ".join(terms)
+
+
+def _initial_value_sql(port: PortIR, *, target_dialect: str, compared_only: bool) -> str:
+    """Return the value PowerCenter gives a variable port before the first row."""
+    info = classify_datatype(port.datatype)
+    if info == ValueType.NUMERIC:
+        return "0"
+    if is_string_port(port):
+        if normalize_dialect(target_dialect) != "oracle":
+            return "''"
+        # Oracle has no empty string. A compared value needs one that no column holds.
+        return "chr(0)" if compared_only else "null"
+    if info == ValueType.TEMPORAL:
+        return translate_expression(
+            "TO_DATE('1753-01-01', 'YYYY-MM-DD')", target_dialect=target_dialect
+        ).sql
+    raise RowStateError(f"LOCAL VARIABLE '{port.name}' has type '{port.datatype}'")
+
+
+def _lower_row_state(
+    mapping: MappingIR,
+    node: NodeIR,
+    *,
+    order_by: str,
+    unique_cte: Callable[[str], str],
+    upstream_cte: str,
+    incoming_map: dict[str, str],
+    in_types: dict[str, ValueInfo],
+    typeflow: MappingTypeFlow,
+    target_dialect: str,
+    diagnostics: list[ConversionDiagnostic],
+) -> tuple[list[CteBlock], NodeIR, dict[str, str], dict[str, ValueInfo]]:
+    """Compute variables that keep state across rows as window-function columns.
+
+    Returns the extra CTEs and the node with those variables turned into input ports, so the
+    normal Expression lowering does the rest. A shape that cannot be rewritten adds a blocker
+    and leaves the node as it is.
+    """
+    if not any(inst == node.instance_name for inst, _ in detect_stateful_local_variables(mapping)):
+        return [], node, incoming_map, in_types
+    oracle = normalize_dialect(target_dialect) == "oracle"
+    ctes: list[CteBlock] = []
+    in_map = dict(incoming_map)
+    types = dict(in_types)
+    inputs = [
+        p.model_copy(update={"port_type": "INPUT", "expression": None})
+        for p in node.ports
+        if p.port_type in ("INPUT", "INPUT/OUTPUT")
+    ]
+    stored: dict[str, PortIR] = {}
+    used_cols = {c.lower() for c in in_map.values()} | {_sql_ident(p.name) for p in node.ports}
+    cte = upstream_cte
+
+    def _inline_vars(only: set[str] | None) -> list[PortIR]:
+        return [
+            p.model_copy(update={"expression": plan.ports[p.name]})
+            for p in node.ports
+            if p.name in plan.ports and (only is None or p.name.lower() in only)
+        ]
+
+    try:
+        plan = plan_row_state(node, oracle=oracle)
+        for stage, visible in zip(plan.stages, plan.available, strict=True):
+            wanted: list[tuple[str, PortIR, str]] = []
+            for item in stage:
+                if isinstance(item, LagItem):
+                    wanted.append((f"{item.symbol}_now", item.port, item.port.name))
+                elif isinstance(item, CarryItem):
+                    flag = item.port.model_copy(update={"datatype": "integer", "scale": 0})
+                    wanted.append((f"{item.symbol}_is_set", flag, item.is_set))
+                    wanted.append((f"{item.symbol}_set_to", item.port, item.set_value))
+                    if item.adds:
+                        wanted.append((f"{item.symbol}_added", item.port, item.added))
+            cols: dict[str, str] = {}
+            if wanted:
+                outputs = []
+                for label, like, expression in wanted:
+                    cols[label] = _unique_internal_col(_sql_ident(f"inf_{label}"), used_cols)
+                    outputs.append(
+                        like.model_copy(
+                            update={
+                                "name": cols[label],
+                                "port_type": "OUTPUT",
+                                "expression": f"({expression})",
+                            }
+                        )
+                    )
+                parts = node.model_copy(
+                    update={"ports": [*inputs, *stored.values(), *_inline_vars(visible), *outputs]}
+                )
+                scratch: list[ConversionDiagnostic] = []
+                block, _ = _lower_expression_node(
+                    parts,
+                    cte_name=unique_cte(f"{node.instance_name}_state"),
+                    upstream_cte=cte,
+                    incoming_map=in_map,
+                    in_types=types,
+                    typeflow=typeflow,
+                    passthrough_cols=[],
+                    target_dialect=target_dialect,
+                    source_artifact=mapping.artifact_id,
+                    diagnostics=scratch,
+                )
+                problem = next((d for d in scratch if d.severity == ErrorSeverity.ERROR), None)
+                if problem is not None or has_todo_marker(block.sql + block.comment):
+                    raise RowStateError(
+                        problem.message if problem else "an expression it reads is blocked"
+                    )
+                block.sql = block.sql.replace("select\n    ", f"select\n    {cte}.*,\n    ", 1)
+                ctes.append(block)
+                cte = block.name
+
+            islands: list[str] = []
+            values: list[str] = []
+            running = f"order by {order_by} rows unbounded preceding"
+            for item in stage:
+                name = item.symbol
+                column = _unique_internal_col(_sql_ident(f"inf_{name}_value"), used_cols)
+                if isinstance(item, CounterItem):
+                    offset = item.start - item.step
+                    row = f"row_number() over (order by {order_by})"
+                    sql = row if item.step == 1 else f"{item.step} * {row}"
+                    sql = sql if offset == 0 else f"{sql} + {offset}"
+                elif isinstance(item, LagItem):
+                    first = _initial_value_sql(
+                        item.port, target_dialect=target_dialect, compared_only=True
+                    )
+                    sql = f"lag({cols[f'{name}_now']}, 1, {first}) over (order by {order_by})"
+                else:
+                    first = _initial_value_sql(
+                        item.port, target_dialect=target_dialect, compared_only=False
+                    )
+                    island = _unique_internal_col(_sql_ident(f"inf_{name}_island"), used_cols)
+                    islands.append(
+                        f"sum({cols[f'{name}_is_set']}) over ({running}) as {island}"
+                    )
+                    window = f"over (partition by {island} {running})"
+                    base = (
+                        f"case when {island} = 0 then {first} "
+                        f"else first_value({cols[f'{name}_set_to']}) {window} end"
+                    )
+                    sql = base
+                    if item.adds:
+                        added = cols[f"{name}_added"]
+                        # Adding NULL gives NULL until the variable is set again.
+                        sql = (
+                            f"case when sum(case when {added} is null then 1 else 0 end) "
+                            f"{window} = 0 then {base} + sum({added}) {window} end"
+                        )
+                values.append(f"{sql} as {column}")
+                stored[name] = item.port.model_copy(
+                    update={"name": name, "port_type": "INPUT", "expression": None}
+                )
+                in_map[name] = column
+                types[name] = ValueInfo(classify_datatype(item.port.datatype))
+            for projections in (islands, values):
+                if projections:
+                    block = CteBlock(
+                        name=unique_cte(f"{node.instance_name}_state"),
+                        sql=(
+                            f"select\n    {cte}.*,\n    "
+                            + ",\n    ".join(projections)
+                            + f"\nfrom {cte}"
+                        ),
+                        comment=(
+                            f"{node.instance_name}: row order from overrides.yml row_order"
+                            if projections is values
+                            else ""
+                        ),
+                    )
+                    ctes.append(block)
+                    cte = block.name
+    except RowStateError as exc:
+        reason = (
+            f"'{node.instance_name}' keeps state across rows in a shape that the recorded "
+            f"row_order does not cover: {exc}."
+        )
+        diagnostics.append(_blocker(mapping, node.instance_name, reason))
+        return [], node, incoming_map, in_types
+
+    kept = [p for p in node.ports if p.port_type not in ("LOCAL VARIABLE",)]
+    # Variables come before outputs: PowerCenter evaluates output ports last.
+    ports = [*stored.values(), *_inline_vars(None), *kept]
+    return ctes, node.model_copy(update={"ports": ports}), in_map, types
 
 
 def _emit_port_projection(
@@ -3146,6 +3397,10 @@ def _has_ungrouped_columns(
             return False
         if isinstance(node, exp.Anonymous) and node.name.upper() in _EXTRA_AGG_FUNC_NAMES:
             return False
+        if isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc):
+            return False
+        if isinstance(node, exp.Window) and node.args.get("over") == "KEEP":
+            return False
         if isinstance(node, exp.Window):
             inner = node.this
             inner_children = (
@@ -3162,6 +3417,19 @@ def _has_ungrouped_columns(
     return _walk(tree)
 
 
+def _last_row_sql(value_sql: str, order_by: str | None, dialect: str) -> str | None:
+    """Return the value of each group's last input row, or None when it cannot be built."""
+    if order_by is None or "TODO(inf2dbt)" in value_sql:
+        return None
+    if _AGG_FUNC_RE.search(value_sql):
+        return None
+    if dialect == "oracle":
+        return f"max({value_sql}) keep (dense_rank last order by {order_by})"
+    if dialect == "duckdb":
+        return f"last({value_sql} order by {order_by})"
+    return None
+
+
 def _lower_aggregator_node(
     node: NodeIR,
     *,
@@ -3174,8 +3442,13 @@ def _lower_aggregator_node(
     source_artifact: str,
     diagnostics: list[ConversionDiagnostic],
     needed_outputs: set[str] | None = None,
+    order_by: str | None = None,
 ) -> tuple[CteBlock, dict[str, str]]:
-    """Lower Aggregator honoring GROUPBY on all port kinds and fail-closed non-grouped checks."""
+    """Lower Aggregator honoring GROUPBY on all port kinds and fail-closed non-grouped checks.
+
+    order_by is the reviewed input row order. With it, FIRST/LAST and non-grouped ports (the
+    last row of each group) become ordered aggregates instead of blocks.
+    """
     group_by_cols: list[str] = []
     projections: list[str] = []
     emitted_lower: set[str] = set()
@@ -3190,7 +3463,10 @@ def _lower_aggregator_node(
         if p.expression and (p.port_type == "LOCAL VARIABLE" or p.expression.strip() != p.name):
             referenced_idents |= _referenced_idents_lower(p.expression)
 
-    def _block_non_grouped(port_name: str, warning_msg: str) -> str:
+    def _block_non_grouped(port_name: str, warning_msg: str, value_sql: str) -> str:
+        last_row = _last_row_sql(value_sql, order_by, dialect)
+        if last_row is not None:
+            return last_row
         diagnostics.append(
             ConversionDiagnostic.from_code(
                 "INF-GEN-002",
@@ -3208,7 +3484,8 @@ def _lower_aggregator_node(
                     f"Blocked for review: Non-grouped Aggregator port '{port_name}' in "
                     f"'{node.instance_name}' returns PowerCenter's last-row value per group, "
                     "which cannot be reproduced safely without an explicit aggregate function "
-                    "or deterministic ordering."
+                    "or deterministic ordering. Record the input row order in overrides.yml "
+                    "row_order to convert it."
                 ),
             )
         )
@@ -3377,6 +3654,7 @@ def _lower_aggregator_node(
                 source_artifact=source_artifact,
                 node_name=node.instance_name,
                 diagnostics=diagnostics,
+                order_by=order_by,
             )
             if not hit_blocked and "TODO(inf2dbt)" not in expr_sql:
                 group_by_cols.append(expr_sql)
@@ -3437,6 +3715,7 @@ def _lower_aggregator_node(
                         f"Non-grouped Aggregator pass-through port '{port.name}' in "
                         f"'{node.instance_name}'; PowerCenter returns the last row per group."
                     ),
+                    checked_src,
                 )
         else:
             expr_sql, out_info, hit_blocked = _eval_aggregator_port_expr(
@@ -3450,6 +3729,7 @@ def _lower_aggregator_node(
                 source_artifact=source_artifact,
                 node_name=node.instance_name,
                 diagnostics=diagnostics,
+                order_by=order_by,
             )
             if not hit_blocked and "TODO(inf2dbt)" not in expr_sql:
                 ungrouped = _has_ungrouped_columns(expr_sql, group_by_cols, dialect)
@@ -3463,6 +3743,7 @@ def _lower_aggregator_node(
                             f"'{node.instance_name}' references ungrouped columns without "
                             "an aggregate function."
                         ),
+                        expr_sql,
                     )
 
         typeflow.set_port(node.instance_name, port.name, out_info)
@@ -3504,6 +3785,7 @@ def _eval_aggregator_port_expr(
     source_artifact: str,
     node_name: str,
     diagnostics: list[ConversionDiagnostic],
+    order_by: str | None = None,
 ) -> tuple[str, ValueInfo, bool]:
     refs = _referenced_idents_lower(raw_expr)
     hit_blocked = next((blocked_refs[r] for r in refs if r in blocked_refs), None)
@@ -3516,6 +3798,7 @@ def _eval_aggregator_port_expr(
         source_artifact=source_artifact,
         node_name=node_name,
         col_types=col_types,
+        order_by=order_by,
     )
     diagnostics.extend(res.diagnostics)
     expr_sql, out_info = typeflow.check_port_expr(
@@ -5789,6 +6072,26 @@ def _lower_node_chain(
 
         cte_name = _unique_cte(inst_name)
 
+        order_by = _recorded_order_by(
+            mapping, node, in_map, project_config=project_config, diagnostics=diagnostics
+        )
+        if ntype == "Expression" and order_by is not None:
+            state_ctes, node, in_map, in_types = _lower_row_state(
+                mapping,
+                node,
+                order_by=order_by,
+                unique_cte=_unique_cte,
+                upstream_cte=base_up,
+                incoming_map=in_map,
+                in_types=in_types,
+                typeflow=typeflow,
+                target_dialect=target_dialect,
+                diagnostics=diagnostics,
+            )
+            ctes.extend(state_ctes)
+            if state_ctes:
+                base_up = state_ctes[-1].name
+
         if ntype in _PASSTHROUGH_NODE_LOWERERS:
             block, out_map = _PASSTHROUGH_NODE_LOWERERS[ntype](
                 node,
@@ -5848,6 +6151,7 @@ def _lower_node_chain(
                 source_artifact=mapping.artifact_id,
                 diagnostics=diagnostics,
                 needed_outputs=needed_outputs,
+                order_by=order_by,
             )
             ctes.append(block)
             instance_cte[inst_name] = cte_name
@@ -6567,7 +6871,13 @@ def _generate_shared_intermediate_sql(
         else plan.shared_nodes
     )
     diagnostics.extend(
-        _branch_blockers(mapping, eff_shared_nodes, nodes_by_name, mapplet_plans=mapplet_plans)
+        _branch_blockers(
+            mapping,
+            eff_shared_nodes,
+            nodes_by_name,
+            mapplet_plans=mapplet_plans,
+            row_order=project_config.overrides.row_order,
+        )
     )
 
     def _src_ref(src_node: NodeIR) -> str:
@@ -6704,7 +7014,13 @@ def _generate_target_branch_sql(
             mapping, branch_nodes, {target_node.instance_name}, mapplet_plans
         )
     diagnostics.extend(
-        _branch_blockers(mapping, branch_nodes, nodes_by_name, mapplet_plans=mapplet_plans)
+        _branch_blockers(
+            mapping,
+            branch_nodes,
+            nodes_by_name,
+            mapplet_plans=mapplet_plans,
+            row_order=project_config.overrides.row_order,
+        )
     )
 
     models_by_name = {m.model_name: m for m in proposal.models}
@@ -7034,7 +7350,13 @@ def _generate_unrouted_router_default_sql(
     else:
         chain_nodes = all_chain_nodes
 
-    if _branch_blockers(mapping, chain_nodes, nodes_by_name, mapplet_plans=mapplet_plans):
+    if _branch_blockers(
+        mapping,
+        chain_nodes,
+        nodes_by_name,
+        mapplet_plans=mapplet_plans,
+        row_order=project_config.overrides.row_order,
+    ):
         return None
     if _input_default_blockers_for_branch(mapping, chain_nodes, nodes_by_name):
         return None

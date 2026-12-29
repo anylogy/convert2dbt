@@ -242,6 +242,12 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorSeverity.ERROR,
         "A mapping runs in several sessions with conflicting overrides; select one session.",
     ),
+    "INF-GEN-024": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "A transformation uses the row order recorded in overrides.yml row_order; its ports "
+        "must be unique per input row.",
+    ),
     "INF-SED-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.INFO,

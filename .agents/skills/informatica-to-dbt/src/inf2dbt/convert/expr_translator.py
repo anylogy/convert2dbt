@@ -1248,11 +1248,11 @@ def _lower_first_last(
         raise _ExpressionTranslationError(
             f"Blocked for review: {fname}() returns the {fname.lower()} row of the "
             "Aggregator input order, and SQL rows have no stable order. Supply a "
-            "deterministic order key (for example the sorted-input key plus a unique row "
-            "key) to translate it; MIN/MAX would give different results.",
+            "deterministic order key (the sorted-input key plus a unique row key, in "
+            "overrides.yml row_order) to translate it; MIN/MAX would give different results.",
             code="INF-GEN-006",
         )
-    if dialect not in ("duckdb", "postgres", "trino"):
+    if dialect not in ("duckdb", "oracle", "postgres", "trino"):
         raise _ExpressionTranslationError(
             f"Blocked for review: {fname}() with an order key is not implemented for "
             f"dialect '{dialect}'",
@@ -1261,12 +1261,10 @@ def _lower_first_last(
     order_clause = sqlglot.parse_one(f"SELECT 1 ORDER BY {order_by}", read=dialect).args["order"]
     val = node.this
     cond = node.args.get("expression")
-    if dialect == "duckdb":
+    if dialect in ("duckdb", "oracle"):
         return InfaFirstLastOp(
             this=val,
-            order_by=order_clause.expressions[0]
-            if len(order_clause.expressions) == 1
-            else exp.Tuple(expressions=list(order_clause.expressions)),
+            order_by=order_clause,
             cond=cond,
             fname=exp.Var(this=fname),
         )

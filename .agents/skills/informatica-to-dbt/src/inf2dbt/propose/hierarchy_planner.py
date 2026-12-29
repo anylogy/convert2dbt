@@ -37,7 +37,7 @@ from inf2dbt.ingest.session_overrides import (
     resolve_source_override,
     resolve_target_override,
 )
-from inf2dbt.models.config import OverridesConfig
+from inf2dbt.models.config import OverridesConfig, parse_row_order, row_order_key
 from inf2dbt.models.ir import ComplexityAssessment, MappingIR, MappletIR, NodeIR, WorkflowIR
 from inf2dbt.models.proposal import (
     CommandTaskSpec,
@@ -780,6 +780,45 @@ def command_override_errors(
     ]
 
 
+def has_row_order(overrides: OverridesConfig, mapping: MappingIR) -> bool:
+    """True when a reviewer recorded a row order in the mapping.
+
+    Only the deterministic engine reads it, so such a mapping never goes to the LLM engine.
+    """
+    prefix = f"{mapping.folder_name}/{mapping.mapping_name}/"
+    return any(key.startswith(prefix) for key in overrides.row_order)
+
+
+def row_order_errors(overrides: OverridesConfig | None, mappings: list[MappingIR]) -> list[str]:
+    """Return errors for ``row_order`` entries that match no transformation or input port."""
+    if overrides is None or not overrides.row_order:
+        return []
+    known = {
+        row_order_key(m.folder_name, m.mapping_name, n.instance_name): n
+        for m in mappings
+        for n in m.nodes
+        if n.node_type in ("Expression", "Aggregator")
+    }
+    errors: list[str] = []
+    for key, entries in sorted(overrides.row_order.items()):
+        node = known.get(key)
+        if node is None:
+            errors.append(
+                f"overrides.row_order key {key!r} matched no Expression or Aggregator "
+                "(<FOLDER>/<mapping>/<transformation>)."
+            )
+            continue
+        inputs = {
+            p.name.lower() for p in node.ports if p.port_type in ("INPUT", "INPUT/OUTPUT")
+        }
+        errors += [
+            f"overrides.row_order[{key!r}] port {k.port!r} is not an input port."
+            for k in parse_row_order(entries)
+            if k.port.lower() not in inputs
+        ]
+    return errors
+
+
 def collect_override_targets(
     mappings: list[MappingIR],
     workflows: list[WorkflowIR],
@@ -1019,7 +1058,7 @@ def plan_corpus_hierarchies(
             known_folders=known_folders,
             known_dbdnames=known_dbdnames,
             known_components=known_components,
-        ) + command_override_errors(overrides, workflows)
+        ) + command_override_errors(overrides, workflows) + row_order_errors(overrides, mappings)
         if override_errors:
             raise ValueError(
                 "Unmatched override key(s) in overrides.yml:\n- "
