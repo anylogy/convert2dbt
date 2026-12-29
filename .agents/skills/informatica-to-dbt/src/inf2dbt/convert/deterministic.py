@@ -71,6 +71,7 @@ from inf2dbt.convert.row_state import (
     RowStateError,
     is_string_port,
     plan_row_state,
+    strip_comments,
 )
 from inf2dbt.convert.typeflow import (
     MappingTypeFlow,
@@ -1443,7 +1444,12 @@ def _replace_identifiers_outside_strings(
     expr: str,
     replacements: dict[str, str],
 ) -> str:
-    """Replace whole-word identifiers outside single-quoted string literals."""
+    """Replace whole-word identifiers outside single-quoted string literals.
+
+    Comments are dropped: the result is often put inside parentheses on one line, where a
+    trailing ``--`` comment would swallow the closing parenthesis.
+    """
+    expr = strip_comments(expr)
     if not replacements:
         return expr
     lower_map = {k.lower(): v for k, v in replacements.items()}
