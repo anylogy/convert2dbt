@@ -793,6 +793,44 @@ def collect_node_pre_post_sql(
     return items
 
 
+_TRUNCATE_RE = re.compile(
+    r"\s*TRUNCATE\s+TABLE\s+([A-Za-z][\w$#]*(?:\.[A-Za-z][\w$#]*)?)"
+    r"(?:\s+(?:DROP|REUSE)\s+STORAGE)?\s*;?\s*",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class OwnTableTruncate:
+    """A target's Pre SQL that only empties the table the session loads."""
+
+    sql_text: str
+    schema: str | None
+    schema_confirmed: bool
+
+
+def own_table_truncate(mapping: MappingIR, target_node: NodeIR) -> OwnTableTruncate | None:
+    """Return the target's Pre SQL when it is exactly one TRUNCATE TABLE of that same target.
+
+    Another table, another statement next to it, a parameter or a quoted name is no match, and
+    neither is a schema that differs from the one in the session's target override.
+    """
+    text = get_attr_ci(merged_node_attrs(mapping, target_node), "Pre SQL", "Pre-SQL")
+    match = _TRUNCATE_RE.fullmatch(text or "")
+    if match is None:
+        return None
+    schema, _, table = match.group(1).rpartition(".")
+    target = resolve_target_override(mapping, target_node)
+    if table.lower() != target.effective_table.lower():
+        return None
+    known = target.effective_schema
+    if schema and known and schema.lower() != known.lower():
+        return None
+    return OwnTableTruncate(
+        sql_text=text, schema=schema or None, schema_confirmed=bool(schema and known)
+    )
+
+
 def collect_unattached_session_pre_post_sql(
     mapping: MappingIR,
     already_covered_nodes: set[str],

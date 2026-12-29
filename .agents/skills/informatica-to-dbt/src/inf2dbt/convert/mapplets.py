@@ -314,10 +314,8 @@ def is_pure_passthrough_expression(node: NodeIR) -> bool:
         if p.port_type == "LOCAL VARIABLE":
             return False
         if p.port_type in ("INPUT", "INPUT/OUTPUT"):
-            raw_def = (p.default_value or "").strip()
-            if raw_def and not re.match(
-                r"^\s*ERROR\s*\(\s*'transformation error'\s*\)\s*$", raw_def, re.I
-            ):
+            # On an input, even the boilerplate ERROR() default acts: it skips rows with NULL.
+            if (p.default_value or "").strip().upper() not in ("", "NULL"):
                 return False
         if p.expression and p.expression.strip() != p.name:
             return False

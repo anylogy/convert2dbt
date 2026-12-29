@@ -261,6 +261,23 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         "An SCD Type 2 table is built from a dbt snapshot, as recorded in overrides.yml "
         "scd2_targets; load the existing history before the first run.",
     ),
+    "INF-GEN-027": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "The target's Pre SQL truncates the table the session loads, so the model is rebuilt on "
+        "every run.",
+    ),
+    "INF-GEN-028": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "An ERROR() input default skips rows with a NULL input; the model filters them out.",
+    ),
+    "INF-GEN-029": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.INFO,
+        "A model carries NULL in a port that cannot be converted and that no column of the model "
+        "uses.",
+    ),
     "INF-SED-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.INFO,

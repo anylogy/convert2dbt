@@ -220,6 +220,8 @@ Look up any other code in [references/diagnostic-codes.md](references/diagnostic
 | `INF-GEN-004` | Lookup with "Use Any Value" on several matches | A tie-breaker column and SME sign-off; never an arbitrary `ROW_NUMBER() = 1` |
 | `INF-GEN-005` | Shared or reusable Sequence Generator | Hash surrogate key or a shared database sequence |
 | `INF-GEN-006` | Logic not reproduced exactly (stateful variables, mapplets, update-only strategies, `(+)` joins, a transformation attribute the converter does not account for, an untraceable data-driven update flag, a string such as `MD5()` written into a numeric port, `$PMWorkflowRunId` used as a number, a datatype with no mapping, ...) | A manual port, an explicit `TO_INTEGER` / `TO_DECIMAL` in the mapping, a `datatype_overrides` or `row_order` entry, or approval for step 4 |
+| `INF-GEN-027` | Pre SQL truncates the target itself, so the model is a full refresh | Confirmation that the schema in the `TRUNCATE` is the target's schema |
+| `INF-GEN-028` | An `ERROR()` input default became a filter on NULL rows | A check that no session relies on "Stop on errors" |
 | `INF-GEN-020` | One var with different values in two mappings | One value |
 | `INF-GEN-021` | Two mappings write different content to one file | A rename or a merged model |
 | `INF-GEN-023` | One mapping runs in several sessions with different settings | The session to follow (`session_variants`) |

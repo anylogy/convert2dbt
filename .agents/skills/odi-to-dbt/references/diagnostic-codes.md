@@ -76,6 +76,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-GEN-013` | ERROR | Vendored dbt packages are missing or declare dbt Hub dependencies; dbt deps would need internet access. |
 | `ODI-GEN-014` | WARNING | Orphaned generator-owned file remains in the dbt project directory and is no longer produced by any active mapping or proposal. |
 | `ODI-GEN-015` | WARNING | An SCD Type 2 table is built from a dbt snapshot, as recorded in overrides.yml scd2_targets; load the existing history before the first run. |
+| `ODI-GEN-016` | INFO | An EXPRESSION attribute could not be converted, but the model does not read it; the model carries NULL for it. |
 | `ODI-SED-001` | INFO | Delimited FILE lookup datastore scaffolded as a dbt seed under seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed. |
 | `ODI-SED-002` | ERROR | FILE datastore cannot be scaffolded as a dbt seed (fixed-width, VSAM, non-lookup usage, target FILE, non-SQL KM, unsupported delimiter/format, or missing attributes); route to OFFLOAD_ETL or review. |
 | `ODI-SED-003` | INFO | Existing user-supplied seed CSV preserved without overwriting. |
