@@ -1641,6 +1641,21 @@ def _append_cte_todo(cte: CteBlock, message: str) -> None:
     cte.comment = f"{cte.comment}\n-- {marker}" if cte.comment else marker
 
 
+def _mark_blocked_ctes(
+    ctes: list[CteBlock], blockers: list[ConversionDiagnostic], mapping_name: str
+) -> None:
+    """Leave a TODO(inf2dbt) in the model for every blocker, so validate rejects the model.
+
+    The marker names the transformation only: a message can quote source literals.
+    """
+    for blocker in blockers:
+        name = _sql_ident(blocker.node_name or "")
+        cte = next((c for c in ctes if c.name == name), ctes[0] if ctes else None)
+        if cte is not None and TODO_MARKER not in f"{cte.comment}\n{cte.sql}":
+            where = blocker.node_name or mapping_name
+            _append_cte_todo(cte, f"{where} is blocked, see the conversion diagnostics")
+
+
 def _inject_staging_todos(body: str, messages: list[str]) -> str:
     """Inject sanitized TODO(inf2dbt) comment lines into a staging model SQL body."""
     if not messages:
@@ -7065,15 +7080,14 @@ def _generate_shared_intermediate_sql(
         diagnostics=diagnostics,
     )
     nodes_by_name = {n.instance_name: n for n in mapping.nodes}
-    diagnostics.extend(
-        _branch_blockers(
-            mapping,
-            eff_shared_nodes,
-            nodes_by_name,
-            mapplet_plans=mapplet_plans,
-            row_order=project_config.overrides.row_order,
-        )
+    model_blockers = _branch_blockers(
+        mapping,
+        eff_shared_nodes,
+        nodes_by_name,
+        mapplet_plans=mapplet_plans,
+        row_order=project_config.overrides.row_order,
     )
+    diagnostics.extend(model_blockers)
 
     def _src_ref(src_node: NodeIR) -> str:
         expr, _ = _source_model_ref(
@@ -7117,6 +7131,7 @@ def _generate_shared_intermediate_sql(
         mapplet_plans=mapplet_plans,
     )
     _note_left_out_ports(ctes, left_out)
+    _mark_blocked_ctes(ctes, model_blockers, mapping.mapping_name)
     if not final_from:
         empty_sql = (
             "select 1 as placeholder from dual where 1 = 0"
@@ -7222,15 +7237,14 @@ def _generate_target_branch_sql(
         diagnostics=diagnostics,
     )
     nodes_by_name = {n.instance_name: n for n in mapping.nodes}
-    diagnostics.extend(
-        _branch_blockers(
-            mapping,
-            branch_nodes,
-            nodes_by_name,
-            mapplet_plans=mapplet_plans,
-            row_order=project_config.overrides.row_order,
-        )
+    model_blockers = _branch_blockers(
+        mapping,
+        branch_nodes,
+        nodes_by_name,
+        mapplet_plans=mapplet_plans,
+        row_order=project_config.overrides.row_order,
     )
+    diagnostics.extend(model_blockers)
 
     models_by_name = {m.model_name: m for m in proposal.models}
     stg_via: dict[str, str] = {}
@@ -7302,6 +7316,7 @@ def _generate_target_branch_sql(
     )
 
     _note_left_out_ports(ctes, left_out)
+    _mark_blocked_ctes(ctes, model_blockers, mapping.mapping_name)
 
     final_from = current_stream_cte
     if not final_from:

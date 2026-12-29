@@ -240,6 +240,8 @@ def test_unused_stateful_port_does_not_block(after: list[NodeIR]) -> None:
 def test_used_stateful_port_still_blocks(after: list[NodeIR], target_cols: list[str]) -> None:
     res, _ = _convert_mart(_chain([_stateful(), *after], target_cols))
     assert res.status == "PARTIAL"
+    # validate rejects a model by this marker, so the ERROR alone is not enough.
+    assert any(has_todo_marker(f.content) for f in res.files if f.file_kind == "sql_model")
     assert "INF-GEN-029" not in _codes(res)
 
 
