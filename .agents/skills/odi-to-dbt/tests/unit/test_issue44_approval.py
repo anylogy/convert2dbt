@@ -646,7 +646,7 @@ def test_cli_propose_protects_approved_and_modified_unless_force(
     assert rc_force == 0
     reset_prop = HierarchyProposal.from_yaml(prop_file)
     assert reset_prop.status == "PROPOSED"
-    assert reset_prop.target_dialect == "postgres"
+    assert reset_prop.target_dialect == "oracle"
     assert reset_prop.plan_sha256 == ""
     assert reset_prop.overrides_sha256 == ""
     assert reset_prop.approved_by is None
