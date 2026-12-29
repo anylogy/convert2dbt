@@ -3314,6 +3314,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         conversions = ledger.list_conversions(run_id=args.run_id)
         reconciliations = ledger.list_reconciliations(run_id=args.run_id)
         diagnostics = ledger.list_diagnostics(run_id=args.run_id, severity=args.severity)
+        # After list_signoff_status, which returns stale VERIFIED conversions to CONVERTED.
+        coverage, coverage_by_folder = ledger.coverage()
 
     run_rows = [
         {
@@ -3376,6 +3378,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         "conversions_count": len(conversions),
         "reconciliations_count": len(reconciliations),
         "open_diagnostics_count": len(diagnostics),
+        "coverage": coverage,
+        "coverage_by_folder": coverage_by_folder,
         "recent_runs": run_rows,
         "verified_count": sum(r["status"] == "VERIFIED" for r in signoff_rows),
         "ledger_integrity": "BROKEN" if chain_broken else "OK",

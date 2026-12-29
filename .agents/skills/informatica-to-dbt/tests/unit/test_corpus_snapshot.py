@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 from corpus_conversion import DIALECTS, CorpusConversion, FixtureRun, corpus_xml_files
 
+from inf2dbt.core.coverage import summarize_coverage
+
 SNAPSHOT_PATH = Path(__file__).resolve().parent / "snapshots" / "corpus_snapshot.json"
 UPDATE_ENV_VAR = "UPDATE_SNAPSHOTS"
 _RUN_ID_RE = re.compile(r"\brun_[0-9a-f]{8,}\b")
@@ -118,9 +120,31 @@ def _snapshot_fixture(run: FixtureRun) -> dict[str, Any]:
     return {"dialects": dialects_entry, "ingest": ingest_entry}
 
 
+def _corpus_coverage(fixtures: dict[str, Any]) -> dict[str, Any]:
+    """Coverage per dialect over the whole corpus, so a diff shows how the yield changed."""
+    out: dict[str, Any] = {}
+    for dialect in DIALECTS:
+        conversions: dict[str, str] = {}
+        routes: dict[str, str] = {}
+        for fname, fixture in fixtures.items():
+            entry = fixture["dialects"][dialect]
+            for aid, row in entry["mappings"].items():
+                conversions[f"{fname}/{aid}"] = row["status"]
+            for aid in entry["offload_tasks"]:
+                routes[f"{fname}/{aid}"] = "OFFLOAD_ETL"
+        out[dialect], _ = summarize_coverage(
+            {*conversions, *routes}, conversions=conversions, routes=routes
+        )
+    return out
+
+
 def _build_corpus_snapshot(corpus: CorpusConversion) -> dict[str, Any]:
     fixtures = {name: _snapshot_fixture(run) for name, run in corpus.fixtures.items()}
-    return {"dialects": list(DIALECTS), "fixtures": fixtures}
+    return {
+        "coverage": _corpus_coverage(fixtures),
+        "dialects": list(DIALECTS),
+        "fixtures": fixtures,
+    }
 
 
 def _format_snapshot(snapshot: dict[str, Any]) -> str:
@@ -150,6 +174,12 @@ def _diff_diag_counts(
 
 def _format_snapshot_diff(expected: dict[str, Any], actual: dict[str, Any]) -> str:
     summary: list[str] = []
+    exp_cov, act_cov = expected.get("coverage", {}), actual.get("coverage", {})
+    for dialect in sorted(set(exp_cov) | set(act_cov)):
+        old, new = exp_cov.get(dialect, {}), act_cov.get(dialect, {})
+        for key in sorted(set(old) | set(new)):
+            if old.get(key) != new.get(key):
+                summary.append(f"~ coverage [{dialect}] {key}: {old.get(key)} -> {new.get(key)}")
     exp_fixtures = expected.get("fixtures", {})
     act_fixtures = actual.get("fixtures", {})
 
