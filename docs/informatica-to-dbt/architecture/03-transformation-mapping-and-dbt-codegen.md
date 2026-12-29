@@ -9,6 +9,7 @@ All generated target models obey the Strict Schema-Freeze Rule defined in [01-en
 Before proposing dbt models for a workflow, classify every `<SOURCE>` and non-SQL task:
 - **Heterogeneous relational sources (Oracle, Teradata, PostgreSQL, SQL Server, DB2):** Land raw tables into bronze schemas via self-hosted **Airbyte**, Python-native **dlt**, or log-based CDC, then register them in dbt `_sources.yml`.
 - **Fixed-width flat files, binary CDR mediation, XML/Application Source Qualifiers, and procedural middleware:** Emit an `OFFLOAD_ETL` manifest targeting **Apache Hop** or Spark ingestion jobs rather than forcing positional parsing into SQL.
+  When only the source is fixed-width, a reviewer can list it in `overrides.yml` `fixed_width_sources`. `analyze/fixed_width.py` then lets an Oracle external table do the positional read and dbt keep the logic.
 
 ## Automated dbt Model Hierarchy Suggester (`propose`)
 
@@ -64,7 +65,7 @@ The table is the single place to review what the converter ignores.
 | **Insert-only load on a keyed target** | `materialized='incremental'`, `incremental_strategy='append'` + `not exists` anti-join | "Treat source rows as Insert" with a target `PRIMARY KEY` and `Truncate target table option = NO` appends only rows whose key is not in `{{ this }}`. PowerCenter rejects a duplicate-key insert and keeps the existing row, so this is never a `merge`. The first run needs a backfill of the existing table. |
 | **Dynamic Lookup** | Intra-batch deduplication + incremental `merge` / `snapshot` | Replace mutable row-by-row cache (`NewLookupRow = 0/1/2`) with `ROW_NUMBER() OVER (PARTITION BY business_key ORDER BY event_ts DESC) = 1` followed by incremental `merge`. |
 | **Unconnected Lookup (`:LKP.*`)** | Hoisted `LEFT JOIN` CTE or scalar subquery | Hoist deterministic `:LKP.name(args)` calls into `LEFT JOIN` CTEs while preserving short-circuit `IIF(cond, :LKP..., NULL)` behavior. |
-| **Stateful `LOCAL VARIABLE` ports** | Window functions (`LAG`, `LEAD`, running `SUM() OVER`) | Detect prior-row variable references (`v_prev` assigned after `v_curr`) and route to the hybrid LLM engine with `refactor_stateful_vars.yml` prompt and upstream Sorter keys. |
+| **Stateful `LOCAL VARIABLE` ports** | Window functions (`LAG`, `LEAD`, running `SUM() OVER`) | Detect prior-row variable references (`v_prev` assigned after `v_curr`). When a reviewer recorded the input order in `overrides.yml` `row_order`, the deterministic engine writes the window functions (`convert/row_state.py`) and blocks shapes it cannot prove. Otherwise route to the hybrid LLM engine with `refactor_stateful_vars.yml` prompt and upstream Sorter keys. |
 | **Normalizer** | `UNPIVOT`, `LATERAL`, or `UNION ALL` | Lower fixed-occurrence `OCCURS > 1` groups into dialect-native SQL via `sqlglot`. |
 
 ### Tier 3 - Unsupported / Non-SQL Constructs (Fail-Loud Offload or Escalation)

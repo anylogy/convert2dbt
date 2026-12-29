@@ -118,18 +118,16 @@
                 "INF-GEN-001:INFO": 2,
                 "INF-GEN-001:WARNING": 11,
                 "INF-GEN-004:WARNING": 5,
-                "INF-GEN-006:ERROR": 4,
-                "INF-PRS-002:ERROR": 6
+                "INF-GEN-006:ERROR": 4
               },
               "status": "PARTIAL"
             },
             "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_3_FDR_TBL": {
               "diagnostics": {
                 "INF-GEN-001:INFO": 1,
-                "INF-GEN-002:WARNING": 3,
+                "INF-GEN-002:WARNING": 4,
                 "INF-GEN-004:WARNING": 2,
-                "INF-GEN-006:ERROR": 32,
-                "INF-PRS-002:ERROR": 7
+                "INF-GEN-006:ERROR": 33
               },
               "status": "PARTIAL"
             },
@@ -208,18 +206,16 @@
                 "INF-GEN-001:INFO": 2,
                 "INF-GEN-001:WARNING": 11,
                 "INF-GEN-004:WARNING": 5,
-                "INF-GEN-006:ERROR": 2,
-                "INF-PRS-002:ERROR": 6
+                "INF-GEN-006:ERROR": 2
               },
               "status": "PARTIAL"
             },
             "CPM/m_CPM_Load_CPM_NEWPAY_STG_TYPE_3_FDR_TBL": {
               "diagnostics": {
                 "INF-GEN-001:INFO": 1,
-                "INF-GEN-002:WARNING": 3,
+                "INF-GEN-002:WARNING": 4,
                 "INF-GEN-004:WARNING": 2,
-                "INF-GEN-006:ERROR": 32,
-                "INF-PRS-002:ERROR": 7
+                "INF-GEN-006:ERROR": 33
               },
               "status": "PARTIAL"
             },
@@ -682,7 +678,7 @@
             "INF-ING-002:WARNING": 2
           },
           "LES/m_LES_Build_Message_Counters": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Current_Pay_Period": {
             "INF-ING-002:WARNING": 3
@@ -694,64 +690,64 @@
             "INF-ING-002:WARNING": 2
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_1_TBL": {
-            "INF-ING-002:WARNING": 3
+            "INF-ING-002:WARNING": 4
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_2_TBL": {
-            "INF-ING-002:WARNING": 3
+            "INF-ING-002:WARNING": 4
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_3_TBL": {
-            "INF-ING-002:WARNING": 3
+            "INF-ING-002:WARNING": 4
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_4_TBL": {
-            "INF-ING-002:WARNING": 3
+            "INF-ING-002:WARNING": 4
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_5_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_6_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_C_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_D_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_L_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_M_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_R_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_T_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RECTYPE_U_TBL": {
-            "INF-ING-002:WARNING": 2
+            "INF-ING-002:WARNING": 3
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_RETRO_EARN_TBL": {
             "INF-ING-002:WARNING": 2
           },
           "LES/m_LES_Load_LES_EMP_DETAIL_TBL": {
-            "INF-ING-002:WARNING": 3
+            "INF-ING-002:WARNING": 4
           },
           "LES/m_LES_Load_LES_HEADER_TBL": {
-            "INF-ING-002:WARNING": 3
+            "INF-ING-002:WARNING": 4
           },
           "LES/m_LES_Load_LES_PRIMARY_DATA_TBL": {
             "INF-ING-002:WARNING": 2
           },
           "LES/m_LES_NIH_FILE": {
-            "INF-ING-002:WARNING": 1
+            "INF-ING-002:WARNING": 2
           },
           "LES/m_LES_Verify_Header": {
-            "INF-ING-002:WARNING": 4
+            "INF-ING-002:WARNING": 5
           },
           "LES/m_LES_Verify_Record_Count": {
-            "INF-ING-002:WARNING": 3
+            "INF-ING-002:WARNING": 4
           }
         },
         "exit_code": 0,

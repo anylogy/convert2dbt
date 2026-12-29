@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +14,37 @@ from inf2dbt.models.ir import MappletIR
 from inf2dbt.models.proposal import Materialization, ModelLayer
 
 _DBT_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ROW_ORDER_RE = re.compile(r"^\s*([A-Za-z_$][\w$#]*)(?:\s+(asc|desc))?\s*$", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class RowOrderKey:
+    port: str
+    descending: bool
+
+    def sql(self, column: str) -> str:
+        """Order like a PowerCenter Sorter with its default setting: NULL is the highest value."""
+        return f"{column} desc nulls first" if self.descending else f"{column} asc nulls last"
+
+
+def parse_row_order(entries: Sequence[str]) -> list[RowOrderKey]:
+    """Parse ``["LOAD_DT", "SEQ_ID desc"]``; raise ValueError on anything else."""
+    keys: list[RowOrderKey] = []
+    for entry in entries:
+        m = _ROW_ORDER_RE.match(entry)
+        if m is None:
+            raise ValueError(f"row_order entry {entry!r} must be '<input port>' plus asc or desc")
+        if m.group(1).lower() in {k.port.lower() for k in keys}:
+            raise ValueError(f"row_order repeats port {m.group(1)!r}")
+        keys.append(RowOrderKey(m.group(1), (m.group(2) or "").lower() == "desc"))
+    if not keys:
+        raise ValueError("row_order needs at least one input port")
+    return keys
+
+
+def row_order_key(folder: str, mapping: str, instance: str) -> str:
+    """Return the ``overrides.yml`` ``row_order`` key of a transformation instance."""
+    return f"{folder}/{mapping}/{instance}"
 
 
 class LlmGatewayConfig(BaseModel):
@@ -44,7 +77,32 @@ class OverridesConfig(BaseModel):
     materialization_overrides: dict[str, Materialization] = Field(default_factory=dict)
     session_variants: dict[str, str] = Field(default_factory=dict)
     command_overrides: dict[str, str] = Field(default_factory=dict)
+    row_order: dict[str, list[str]] = Field(default_factory=dict)
+    fixed_width_sources: list[str] = Field(default_factory=list)
     run_id_var: str | None = None
+
+    @field_validator("fixed_width_sources")
+    @classmethod
+    def _validate_fixed_width_sources(cls, value: list[str]) -> list[str]:
+        for key in value:
+            parts = key.split("/")
+            if len(parts) != 2 or not all(part.strip() for part in parts):
+                raise ValueError(f"fixed_width_sources needs '<FOLDER>/<source>', got {key!r}")
+        if len(set(value)) != len(value):
+            raise ValueError("fixed_width_sources lists a source twice")
+        return value
+
+    @field_validator("row_order")
+    @classmethod
+    def _validate_row_order(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        for key, entries in value.items():
+            parts = key.split("/")
+            if len(parts) != 3 or not all(part.strip() for part in parts):
+                raise ValueError(
+                    f"row_order keys must be '<FOLDER>/<mapping>/<transformation>', got {key!r}"
+                )
+            parse_row_order(entries)
+        return value
 
     @field_validator("run_id_var")
     @classmethod

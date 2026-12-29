@@ -132,7 +132,8 @@ Mapping parameters and variables with no initial value get the PowerCenter datat
 - In an Aggregator, `FIRST(x[, cond])` / `LAST(x[, cond])` return `x` from the first / last input row (in input order) where `cond` is TRUE and `x` is not NULL.
 - SQL rows have no input order, and `MIN` / `MAX` give different results.
   Without an order key the translator returns an `INF-GEN-006` ERROR and a `TODO` placeholder.
-- Pass `order_by` (target-dialect SQL for a deterministic, unique order, for example the sorted-input keys plus a row key) to `translate_expression` to get an ordered aggregate:
+- With an `overrides.yml` `row_order` entry for the Aggregator (see [overrides.md](overrides.md)), they become an ordered aggregate:
+  - Oracle: `MAX(CASE WHEN f THEN x END) KEEP (DENSE_RANK FIRST ORDER BY CASE WHEN f THEN 0 ELSE 1 END, k)`, where `f` is `x IS NOT NULL AND (cond)`, and `LAST` the same way.
   - DuckDB: `FIRST(x ORDER BY k) FILTER (WHERE x IS NOT NULL AND (cond))`, and `LAST(...)` the same way.
   - Postgres: `(ARRAY_AGG(x ORDER BY k) FILTER (WHERE ...))[1]`, or `[CARDINALITY(...)]` for `LAST`.
   - Trino: `ELEMENT_AT(ARRAY_AGG(x ORDER BY k) FILTER (WHERE ...), 1)`, or `-1` for `LAST`.

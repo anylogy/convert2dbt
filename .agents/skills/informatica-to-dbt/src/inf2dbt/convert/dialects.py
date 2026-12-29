@@ -248,6 +248,22 @@ def _oracle_replacestr_sql(gen: Oracle.Generator, expression: InfaReplaceStrOp) 
     return f"REGEXP_REPLACE({src}, {pat}, {rep}, 1, 0, '{flag}')"
 
 
+def _oracle_first_last_sql(gen: Oracle.Generator, expression: InfaFirstLastOp) -> str:
+    # FIRST and LAST skip NULLs and rows that fail the filter, so sort those rows out of the way.
+    fname = expression.args["fname"].name.upper()
+    val = gen.sql(expression, "this")
+    keys = gen.sql(expression, "order_by").strip().removeprefix("ORDER BY").strip()
+    filt = f"{val} IS NOT NULL"
+    cond = expression.args.get("cond")
+    if cond is not None:
+        filt += f" AND ({gen.sql(cond)})"
+    hit, miss = (0, 1) if fname == "FIRST" else (1, 0)
+    return (
+        f"MAX(CASE WHEN {filt} THEN {val} END) KEEP (DENSE_RANK {fname} "
+        f"ORDER BY CASE WHEN {filt} THEN {hit} ELSE {miss} END, {keys})"
+    )
+
+
 class OracleExadata19c(Oracle):
     """Single owner for Oracle Exadata 19c SQL emission."""
 
@@ -264,6 +280,7 @@ class OracleExadata19c(Oracle):
             exp.MD5: _oracle_md5_sql,
             InfaDateDiffOp: _oracle_date_diff_sql,
             InfaAddToDateOp: _oracle_add_to_date_sql,
+            InfaFirstLastOp: _oracle_first_last_sql,
             InfaReplaceChrOp: _oracle_replacechr_sql,
             InfaReplaceStrOp: _oracle_replacestr_sql,
         }
@@ -326,12 +343,12 @@ def _duckdb_add_to_date_sql(gen: DuckDB.Generator, expression: InfaAddToDateOp) 
 def _duckdb_first_last_sql(gen: DuckDB.Generator, expression: InfaFirstLastOp) -> str:
     fname = expression.args["fname"].name.upper()
     val = gen.sql(expression, "this")
-    order_by = gen.sql(expression, "order_by")
+    order_by = gen.sql(expression, "order_by").strip()
     filt = f"{val} IS NOT NULL"
     cond = expression.args.get("cond")
     if cond is not None:
         filt += f" AND ({gen.sql(cond)})"
-    return f"{fname}({val} ORDER BY {order_by}) FILTER (WHERE {filt})"
+    return f"{fname}({val} {order_by}) FILTER (WHERE {filt})"
 
 
 def _duckdb_replacechr_sql(gen: DuckDB.Generator, expression: InfaReplaceChrOp) -> str:

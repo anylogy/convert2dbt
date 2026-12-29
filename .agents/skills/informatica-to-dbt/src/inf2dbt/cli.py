@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from inf2dbt.analyze.complexity import assess_corpus, estimate_pruned_tokens, summarize_corpus
+from inf2dbt.analyze.fixed_width import split_fixed_width_sources
 from inf2dbt.analyze.graph import detect_stateful_local_variables
 from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup
 from inf2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir, prune_mapping_ir
@@ -121,11 +122,13 @@ from inf2dbt.output.formatter import OutputFormat, format_output, parse_fields, 
 from inf2dbt.propose.hierarchy_planner import (
     collect_override_targets,
     command_override_errors,
+    has_row_order,
     load_overrides,
     load_proposals,
     plan_corpus_hierarchies,
     proposal_target_path,
     render_proposal_markdown_tree,
+    row_order_errors,
 )
 from inf2dbt.state.ledger import (
     LedgerIntegrityError,
@@ -1644,7 +1647,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             known_folders=known_folders,
             known_dbdnames=known_dbdnames,
             known_components=known_components,
-        ) + command_override_errors(overrides, workflows)
+        ) + command_override_errors(overrides, workflows) + row_order_errors(overrides, mappings)
         if override_errors:
             raise ValueError(
                 "Unmatched override key(s) in overrides.yml:\n- "
@@ -1697,6 +1700,11 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             )
         )
         return 1
+    # After the approval check: the signed hash covers the IR as ingest wrote it.
+    mappings = split_fixed_width_sources(mappings, overrides)
+    mappings_by_name = {}
+    for m in mappings:
+        mappings_by_name.setdefault((m.folder_name, m.mapping_name), []).append(m)
     cli_allowed = parse_allowed_hosts(args.allowed_api_hosts)
     merged_allowed = list(dict.fromkeys([*load_env_allowed_hosts(), *cli_allowed]))
     timeout_val = args.llm_timeout
@@ -1868,6 +1876,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                         hybrid_engine is not None
                         and assessment is not None
                         and assessment.route == "HYBRID_LLM"
+                        and not has_row_order(project_config.overrides, mapping_ir)
                     )
                     work_items.append((prop_idx, prop, mapping_ir, use_hybrid))
 

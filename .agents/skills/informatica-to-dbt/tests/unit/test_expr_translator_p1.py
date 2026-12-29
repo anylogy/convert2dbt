@@ -76,7 +76,12 @@ def test_first_last_with_order_by_other_dialects() -> None:
     for dialect in ("postgres", "trino"):
         res = translate_expression("FIRST(x)", target_dialect=dialect, order_by="k")
         sqlglot.parse_one(f"SELECT {res.sql} FROM t", read=dialect)
-    for dialect in ("oracle", "tsql", "spark", "teradata"):
+    oracle_first = translate_expression("FIRST(x)", target_dialect="oracle", order_by="k")
+    assert oracle_first.sql == (
+        "MAX(CASE WHEN x IS NOT NULL THEN x END) KEEP (DENSE_RANK FIRST "
+        "ORDER BY CASE WHEN x IS NOT NULL THEN 0 ELSE 1 END, k)"
+    )
+    for dialect in ("tsql", "spark", "teradata"):
         _blocked("FIRST(x)", dialect, "INF-GEN-006", order_by="k")
 
 
