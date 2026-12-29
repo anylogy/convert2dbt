@@ -73,6 +73,10 @@ class _Sensor(_Node):
     kind = "sensor"
 
 
+class _Trigger(_Node):
+    kind = "trigger"
+
+
 class _Dag:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.kwargs = kwargs
@@ -132,6 +136,7 @@ def airflow_stubs(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Registry]:
     )
     _mod("airflow.providers.standard.operators")
     _mod("airflow.providers.standard.operators.python", PythonOperator=_Python)
+    _mod("airflow.providers.standard.operators.trigger_dagrun", TriggerDagRunOperator=_Trigger)
     _mod("airflow.providers.standard.sensors")
     _mod("airflow.providers.standard.sensors.python", PythonSensor=_Sensor)
     sys.modules["airflow.sdk"].TriggerRule = _Enum()
@@ -163,7 +168,9 @@ def run_odi_dag(
     outcomes = outcomes or {}
     implemented = implemented_tasks or set()
     ns: dict[str, Any] = {"__name__": "generated_odi_dag"}
-    exec(compile(with_test_slices(content), "generated_odi_dag.py", "exec"), ns)
+    if "DBT_PROJECT_PATH" in content:  # the DAG of a multi-mapping package runs no dbt itself
+        content = with_test_slices(content)
+    exec(compile(content, "generated_odi_dag.py", "exec"), ns)
 
     upstream: dict[str, set[str]] = {nid: set() for nid in reg.nodes}
     for src, dst in reg.edges:
@@ -864,8 +871,8 @@ def test_unmodified_single_mapping_package_fixture_waits_for_shared_staging() ->
     from odi2dbt.ingest.xml_loader import load_odi_xml
 
     doc = load_odi_xml(ODI_FIXTURES / "odi_pkg_single_mapping.xml")
-    maps, _, pkg, _, accepted = normalize_document(doc)
-    assert accepted and pkg is not None and len(maps) == 1
+    maps, _, (pkg,), _, accepted = normalize_document(doc)
+    assert accepted and len(maps) == 1
     prop = build_hierarchy_proposal(maps[0], package=pkg, target_dialect="duckdb")
     assert cosmos_dag_diagnostics(maps[0], prop, package=pkg) == []
     dag = build_cosmos_dag_file(maps[0], prop, package=pkg, conversion_status="CONVERTED")

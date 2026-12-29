@@ -19,6 +19,8 @@ from odi2dbt.models.ir import (
     mapping_folder_key,
     mapping_package_key,
     package_mapping_key,
+    package_mapping_keys,
+    package_step_key,
 )
 from odi2dbt.models.proposal import (
     HierarchyProposal,
@@ -52,4 +54,6 @@ __all__ = [
     "mapping_folder_key",
     "mapping_package_key",
     "package_mapping_key",
+    "package_mapping_keys",
+    "package_step_key",
 ]

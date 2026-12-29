@@ -13,7 +13,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-ING-002` | ERROR | Unbound ODI variable (#PROJECT.VAR / #GLOBAL.VAR) missing from --vars and SnpVar defaults. |
 | `ODI-ING-003` | ERROR | Unresolved SnpMapRef / SnpFKXRef / SnpMapExprRef reference (datastore, column, expression ref, or reusable mapping). |
 | `ODI-ING-004` | WARNING | Dormant mapping: 0 successful runs in the execution log window; SKIP_DORMANT needs explicit approval. |
-| `ODI-ING-005` | ERROR | Single-Mapping Package violation: package XML must contain one and only one mapping. |
+| `ODI-ING-005` | ERROR | Package rejected: it has no mapping step, a step names a mapping that is not in the export, or a mapping is run by several packages or with several deployment specs. |
 | `ODI-ING-006` | ERROR | Incomplete ODI Plain Export detected (0 SnpMapComp rows); re-export using ODI SmartExport. |
 | `ODI-ING-007` | ERROR | ODI XML file rejected: unreadable, too large, DOCTYPE present, unknown encoding, or malformed XML. |
 | `ODI-ING-008` | WARNING | Expression reference points to a non-column object (sequence, user function, component); ODI RefText kept. |
@@ -24,10 +24,11 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-ING-013` | ERROR | Ambiguous attribute expressions (several SnpMapExpr where not supported, or SET input not resolved). |
 | `ODI-ING-014` | ERROR | Name clash: two components, or two attributes of one connector point, have the same name. |
 | `ODI-ING-015` | ERROR | Duplicate artifact id in the corpus (same folder and object name from different exports). |
-| `ODI-ING-016` | ERROR | Package rejected: non-variable step (procedure, ODI tool, scenario, other) or a loop in the step flow. |
+| `ODI-ING-016` | ERROR | Package rejected: non-variable step (procedure, ODI tool, scenario, other), a loop in the step flow, or several entry steps in a package with several mappings. |
 | `ODI-ING-017` | WARNING | Mapping not found in the execution log; activity is UNKNOWN (not DORMANT). |
 | `ODI-ING-018` | ERROR | Execution log row not usable: timestamp not parsed or ambiguous; affected mappings stay UNKNOWN. |
 | `ODI-ING-019` | ERROR | Deployment spec bound by the package step is not in the export; physical design (KMs) not selected. |
+| `ODI-ING-020` | INFO | Package with several mapping steps was split: one proposal and DAG for each mapping, and a package DAG that starts them in step order. |
 
 ## Analysis
 
@@ -36,7 +37,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-ANA-001` | INFO | Pruned IR exceeded max_input_tokens and was topologically chunked. |
 | `ODI-ANA-002` | ERROR | Multiple SnpDeploySpec definitions and no package step binding; physical design (KMs) not selected. |
 | `ODI-ANA-003` | WARNING | FILE datastore, cross-platform LKM (Sqoop/JDBC), or JKM CDC routed to OFFLOAD_ETL. |
-| `ODI-ANA-004` | INFO | Single-mapping package contains non-mapping auxiliary steps emitted as hooks or Airflow tasks. |
+| `ODI-ANA-004` | INFO | Package contains non-mapping auxiliary steps, emitted as Airflow tasks that fail until implemented. |
 | `ODI-ANA-005` | ERROR | Unsupported component type for deterministic conversion; routed to HYBRID_LLM. |
 | `ODI-ANA-006` | ERROR | Mapping graph defect: cycle, dangling non-target sink, or transform without upstream. |
 | `ODI-ANA-007` | ERROR | Mapping has no target datastore. |
@@ -45,6 +46,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-ASM-010` | WARNING | Exported REUSABLE_MAPPING is not referenced by any mapping in the ingested corpus. |
 | `ODI-ASM-011` | WARNING | Unpackaged STANDALONE_MAPPING orphan is not invoked by any ODI package in the ingested corpus. |
 | `ODI-ASM-012` | ERROR | Ingested ODI package references a mapping absent from the ingested IR corpus. |
+| `ODI-ASM-013` | WARNING | A mapping reads a table that an earlier step of the same package loads; dbt must build that table in the schema that the source points to. |
 
 ## Parsing
 
@@ -61,6 +63,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-DAG-001` | ERROR | ODI package step flow cannot be represented faithfully in Airflow (missing PackageIR, unsupported step type, unknown step target, cycle, or unreachable step); the DAG fails closed. |
 | `ODI-DAG-002` | ERROR | The approved trigger model airflow_schedule has no legacy schedule to carry over (ODI package exports carry no schedule); the DAG fails closed. |
 | `ODI-DAG-003` | ERROR | A shared staging or reusable-mapping model would be built by the DAGs of two mappings (it is not a view over sources that the shared staging DAG builds once, nor ephemeral); two DAGs must not build the same table, so each of these DAGs fails closed. |
+| `ODI-DAG-004` | WARNING | The DAG of a package with several mappings was not written, because some of its mappings are not converted yet. |
 | `ODI-GEN-001` | ERROR | Unsupported non-SQL Knowledge Module or Procedure (JYTHON, GROOVY, OS, BeanShell). |
 | `ODI-GEN-002` | ERROR | Non-grouped AGGREGATE pass-through attribute ambiguity (requires explicit aggregation in overrides.yml). |
 | `ODI-GEN-003` | ERROR | An SCD Type 2 target needs the role of its columns in overrides.yml scd2_targets. |
@@ -101,6 +104,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-VAL-008` | ERROR | Airflow DAG gate: a generated Cosmos DAG is fail-closed because convert blocked its mapping, or a mapping with unresolved TODO(odi2dbt) placeholders has a DAG without the fail-closed guard. |
 | `ODI-VAL-009` | ERROR | Generated file no longer matches its Content-SHA256 header (edited after generation); regenerate it with 'convert --force', or remove the Content-SHA256 line to take ownership of the file. |
 | `ODI-VAL-010` | ERROR | Airflow DAG manifest-slice gate: a Cosmos group of a generated DAG would not import (a model unknown or ephemeral in the dbt manifest, a model that two DAGs build, a model that no DAG builds, a shared staging view that cannot be built once, or a model file newer than the manifest); fix it, run dbt parse and 'odi2dbt dag-manifests' again. |
+| `ODI-VAL-011` | ERROR | The DAG of a package with several mappings starts a mapping DAG that does not exist. |
 
 ## Reconciliation
 

@@ -20,7 +20,7 @@ See [airgap-deployment.md](airgap-deployment.md) "Step 7" for the dbt venv, `pro
 
 ## DAG Layout at Estate Scale (#90)
 
-There is one DAG per mapping or package, so blocked units and trigger settings stay separate.
+There is one DAG per mapping (or per package that runs one mapping), so blocked units and trigger settings stay separate.
 Each DAG loads only its own manifest slice, not the manifest of the whole estate, so the parse time of a DAG file does not grow with the estate.
 Measured with Airflow 2.11.2 and Cosmos 1.16.0 on synthetic estates: at 500 mappings the median parse time per DAG file fell from 0.42 s to 0.007 s and the peak memory of one DagBag load from 6.8 GB to 0.16 GB (see the architecture doc for the method).
 
@@ -115,6 +115,36 @@ with DAG(dag_id=DAG_ID, schedule=None, start_date=datetime(2026, 1, 1), catchup=
     t_offload >> dbt_group
     shared_staging_gate >> dbt_group
 ```
+
+## Pattern 3 - Package With Several Mappings (`TriggerDagRunOperator`)
+
+Each mapping of the package has its own DAG (pattern 1 or 2, named after the mapping).
+A package DAG, `dag_package_<package_slug>.py`, starts those DAGs in the order of the package steps:
+
+```python
+DAG_ID = "odi_package_<package_slug>"
+MAPPING_DAG_IDS = ["odi_<mapping_slug>", ...]
+
+with DAG(dag_id=DAG_ID, schedule=None, start_date=datetime(2026, 1, 1), catchup=False, max_active_runs=1) as dag:
+    t_step_1 = TriggerDagRunOperator(
+        task_id="step_1_<step_slug>", trigger_dag_id="odi_<mapping_slug>",
+        conf=MAPPING_RUN_CONF, wait_for_completion=True, fail_when_dag_is_paused=True, poke_interval=30,
+    )
+    ...
+    t_step_1 >> t_step_2
+```
+
+- **Order:** the tasks follow `OkNextStep` and `KoNextStep`, with the same step gates and status watcher as pattern 2 when the package has a KO branch or two paths that join.
+  A failed mapping without a KO step stops the package and fails the run.
+- **Variable steps** are tasks that fail until a person implements them.
+- **Start only the package DAG** from the external scheduler, and unpause the mapping DAGs before the first run: a step fails at once when its DAG is paused or does not exist.
+- **One run id:** the package DAG passes its `dag_run.conf` on to each mapping DAG.
+  With `run_id_var` it adds one run id for all of them (the start second of the package run, unless the conf has a value), as the steps of one ODI session share `SESS_NO`.
+- **Worker slots:** a step holds a worker slot while it waits for its mapping DAG.
+- **When it is written:** `convert` writes the package DAG when every mapping of the package has a DAG, and reports `ODI-DAG-004` until then.
+  `validate` reports a package DAG that starts a DAG which is not there (`ODI-VAL-011`).
+- **Data between steps:** a mapping that reads a table which an earlier step loads reads it as a dbt source, in the schema that ODI loads.
+  `assess` reports each one (`ODI-ASM-013`); dbt must build the earlier model in that schema, or the source must point at the dbt schema.
 
 ## Fail-Closed Guard and the `validate` DAG Gate
 

@@ -1,24 +1,24 @@
 {
   "coverage": {
     "duckdb": {
-      "blocked": 2,
-      "converted": 0,
-      "converted_pct": 0.0,
+      "blocked": 13,
+      "converted": 4,
+      "converted_pct": 23.5,
       "dormant": 0,
       "manual_redesign": 0,
-      "mappings": 2,
+      "mappings": 17,
       "offloaded": 0,
       "pending": 0,
       "verified": 0,
       "verified_pct": 0.0
     },
     "oracle": {
-      "blocked": 2,
-      "converted": 0,
-      "converted_pct": 0.0,
+      "blocked": 13,
+      "converted": 4,
+      "converted_pct": 23.5,
       "dormant": 0,
       "manual_redesign": 0,
-      "mappings": 2,
+      "mappings": 17,
       "offloaded": 0,
       "pending": 0,
       "verified": 0,
@@ -33,80 +33,422 @@
     "odi_adwc_sample.xml": {
       "dialects": {
         "duckdb": {
-          "convert_status": "SKIPPED",
-          "mappings": {},
-          "offload_tasks": [],
+          "convert_status": "FAILED",
+          "mappings": {
+            "Loads Using Mappings and KMs/MAP Load Customer Dim": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-005:ERROR": 1,
+                "ODI-GEN-007:ERROR": 2
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-005",
+                "ODI-GEN-007"
+              ]
+            },
+            "Loads Using Mappings and KMs/MAP Load Date Dim": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-007:ERROR": 10,
+                "ODI-PRS-002:ERROR": 11
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007",
+                "ODI-PRS-002"
+              ]
+            },
+            "Loads Using Mappings and KMs/MAP Load Product Dim": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-005:ERROR": 1,
+                "ODI-GEN-007:ERROR": 3,
+                "ODI-GEN-008:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            },
+            "Loads Using Mappings and KMs/MAP Load SALES FACT": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-007:ERROR": 8,
+                "ODI-GEN-011:ERROR": 1,
+                "ODI-PRS-002:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007",
+                "ODI-GEN-011",
+                "ODI-PRS-002"
+              ]
+            },
+            "Loads Using Mappings and KMs/MAP Load SALES FACT ANALYSIS": {
+              "dag_fail_closed": false,
+              "diagnostics": {},
+              "status": "CONVERTED",
+              "todo_codes": []
+            },
+            "Loads using Dimensions and Cubes objects/MAP Customer DIm Object": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-007:ERROR": 3,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007",
+                "ODI-GEN-011"
+              ]
+            },
+            "Loads using Dimensions and Cubes objects/MAP Load SalesFact Cube Object": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-007:ERROR": 14,
+                "ODI-GEN-011:ERROR": 1,
+                "ODI-PRS-002:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007",
+                "ODI-GEN-011",
+                "ODI-PRS-002"
+              ]
+            },
+            "Loads using Dimensions and Cubes objects/MAP Product Dim Object": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-007:ERROR": 3,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            }
+          },
+          "offload_tasks": [
+            "offload_cust_dim_target_transport",
+            "offload_customer_src_file_csv_file",
+            "offload_orders_file_csv_file",
+            "offload_product_dim_target_transport",
+            "offload_src_product_csv_file"
+          ],
           "project_diagnostics": {}
         },
         "oracle": {
-          "convert_status": "SKIPPED",
-          "mappings": {},
-          "offload_tasks": [],
+          "convert_status": "FAILED",
+          "mappings": {
+            "Loads Using Mappings and KMs/MAP Load Customer Dim": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-005:ERROR": 1,
+                "ODI-GEN-007:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-005",
+                "ODI-GEN-007"
+              ]
+            },
+            "Loads Using Mappings and KMs/MAP Load Date Dim": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-007:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007"
+              ]
+            },
+            "Loads Using Mappings and KMs/MAP Load Product Dim": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-005:ERROR": 1,
+                "ODI-GEN-007:ERROR": 1,
+                "ODI-GEN-008:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            },
+            "Loads Using Mappings and KMs/MAP Load SALES FACT": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-011"
+              ]
+            },
+            "Loads Using Mappings and KMs/MAP Load SALES FACT ANALYSIS": {
+              "dag_fail_closed": false,
+              "diagnostics": {},
+              "status": "CONVERTED",
+              "todo_codes": []
+            },
+            "Loads using Dimensions and Cubes objects/MAP Customer DIm Object": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-007:ERROR": 2,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007",
+                "ODI-GEN-011"
+              ]
+            },
+            "Loads using Dimensions and Cubes objects/MAP Load SalesFact Cube Object": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-007:ERROR": 2,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007",
+                "ODI-GEN-011"
+              ]
+            },
+            "Loads using Dimensions and Cubes objects/MAP Product Dim Object": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-DAG-003:ERROR": 1,
+                "ODI-GEN-007:ERROR": 2,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            }
+          },
+          "offload_tasks": [
+            "offload_cust_dim_target_transport",
+            "offload_customer_src_file_csv_file",
+            "offload_orders_file_csv_file",
+            "offload_product_dim_target_transport",
+            "offload_src_product_csv_file"
+          ],
           "project_diagnostics": {}
         }
       },
       "ingest": {
         "diagnostics": {
-          "odi_adwc_sample.xml": {
-            "ODI-ING-005:ERROR": 1
+          "Loads Using Mappings and KMs/MAP Load Customer Dim": {
+            "ODI-ING-008:WARNING": 1
+          },
+          "Loads Using Mappings and KMs/MAP Load Date Dim": {
+            "ODI-ING-008:WARNING": 1
+          },
+          "Loads Using Mappings and KMs/MAP Load Product Dim": {
+            "ODI-ING-008:WARNING": 1
+          },
+          "Loads Using Mappings and KMs/MAP Load SALES FACT": {
+            "ODI-ING-008:WARNING": 1
+          },
+          "Loads Using Mappings and KMs/PKG ODI_USER DW Sample Load": {
+            "ODI-ING-020:INFO": 1
+          },
+          "Loads using Dimensions and Cubes objects/MAP Load SalesFact Cube Object": {
+            "ODI-ING-008:WARNING": 1
           }
         },
-        "exit_code": 2,
+        "exit_code": 0,
         "files_parsed": 1,
-        "files_rejected": 1,
-        "mappings_count": 0,
-        "packages_count": 0,
-        "rejected_files": [
-          "odi_adwc_sample.xml"
-        ],
+        "files_rejected": 0,
+        "mappings_count": 8,
+        "packages_count": 1,
+        "rejected_files": [],
         "reusable_mappings_count": 0,
-        "status": "REJECTED"
+        "status": "OK"
       }
     },
     "odi_etl_offload_bdc.xml": {
       "dialects": {
         "duckdb": {
-          "convert_status": "SKIPPED",
-          "mappings": {},
-          "offload_tasks": [],
+          "convert_status": "FAILED",
+          "mappings": {
+            "1. Ingest Data to BigData HDFS - SQOOP & Spark/MAP Load Customer Data to HIVE (Sqoop or Spark)": {
+              "dag_fail_closed": false,
+              "diagnostics": {},
+              "status": "CONVERTED",
+              "todo_codes": []
+            },
+            "1. Ingest Data to BigData HDFS - SQOOP & Spark/MAP Load ORDER Data to HIVE (Sqoop or Spark)": {
+              "dag_fail_closed": false,
+              "diagnostics": {},
+              "status": "CONVERTED",
+              "todo_codes": []
+            },
+            "1. Ingest Data to BigData HDFS - SQOOP & Spark/MAP Load Product Data to HIVE (Sqoop or Spark)": {
+              "dag_fail_closed": false,
+              "diagnostics": {},
+              "status": "CONVERTED",
+              "todo_codes": []
+            },
+            "2. ETL Offload - Spark/MAP Spark & HiveQL ETL Offload": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-ANA-002:ERROR": 1,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-ANA-002",
+                "ODI-GEN-011"
+              ]
+            }
+          },
+          "offload_tasks": [
+            "offload_customer_hive_target_transport",
+            "offload_orders_hive_target_transport",
+            "offload_product_hive_target_transport"
+          ],
           "project_diagnostics": {}
         },
         "oracle": {
-          "convert_status": "SKIPPED",
-          "mappings": {},
-          "offload_tasks": [],
+          "convert_status": "FAILED",
+          "mappings": {
+            "1. Ingest Data to BigData HDFS - SQOOP & Spark/MAP Load Customer Data to HIVE (Sqoop or Spark)": {
+              "dag_fail_closed": false,
+              "diagnostics": {},
+              "status": "CONVERTED",
+              "todo_codes": []
+            },
+            "1. Ingest Data to BigData HDFS - SQOOP & Spark/MAP Load ORDER Data to HIVE (Sqoop or Spark)": {
+              "dag_fail_closed": false,
+              "diagnostics": {},
+              "status": "CONVERTED",
+              "todo_codes": []
+            },
+            "1. Ingest Data to BigData HDFS - SQOOP & Spark/MAP Load Product Data to HIVE (Sqoop or Spark)": {
+              "dag_fail_closed": false,
+              "diagnostics": {},
+              "status": "CONVERTED",
+              "todo_codes": []
+            },
+            "2. ETL Offload - Spark/MAP Spark & HiveQL ETL Offload": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-ANA-002:ERROR": 1,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-ANA-002",
+                "ODI-GEN-011"
+              ]
+            }
+          },
+          "offload_tasks": [
+            "offload_customer_hive_target_transport",
+            "offload_orders_hive_target_transport",
+            "offload_product_hive_target_transport"
+          ],
           "project_diagnostics": {}
         }
       },
       "ingest": {
         "diagnostics": {
+          "1. Ingest Data to BigData HDFS - SQOOP & Spark/PKG Ingest Data to Hive": {
+            "ODI-ING-020:INFO": 1
+          },
+          "2. ETL Offload - Spark/MAP Spark & HiveQL ETL Offload": {
+            "ODI-ANA-002:ERROR": 1
+          },
           "odi_etl_offload_bdc.xml": {
-            "ODI-ING-005:ERROR": 1
+            "ODI-ING-016:ERROR": 1
           }
         },
         "exit_code": 2,
         "files_parsed": 1,
-        "files_rejected": 1,
-        "mappings_count": 0,
-        "packages_count": 0,
-        "rejected_files": [
-          "odi_etl_offload_bdc.xml"
-        ],
+        "files_rejected": 0,
+        "mappings_count": 4,
+        "packages_count": 1,
+        "rejected_files": [],
         "reusable_mappings_count": 0,
-        "status": "REJECTED"
+        "status": "ERROR"
       }
     },
     "odi_pkg_multi_mapping.xml": {
       "dialects": {
         "duckdb": {
-          "convert_status": "SKIPPED",
-          "mappings": {},
+          "convert_status": "FAILED",
+          "mappings": {
+            "Copy of First Folder/Copy (2) of New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-008:ERROR": 1,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            },
+            "Copy of First Folder/Copy of New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-008:ERROR": 1,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            },
+            "Copy of First Folder/New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-007:ERROR": 1,
+                "ODI-GEN-008:ERROR": 2,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": [
+                "ODI-GEN-007"
+              ]
+            }
+          },
           "offload_tasks": [],
           "project_diagnostics": {}
         },
         "oracle": {
-          "convert_status": "SKIPPED",
-          "mappings": {},
+          "convert_status": "FAILED",
+          "mappings": {
+            "Copy of First Folder/Copy (2) of New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-008:ERROR": 1,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            },
+            "Copy of First Folder/Copy of New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-008:ERROR": 1,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            },
+            "Copy of First Folder/New_Mapping": {
+              "dag_fail_closed": true,
+              "diagnostics": {
+                "ODI-GEN-008:ERROR": 2,
+                "ODI-GEN-011:ERROR": 1
+              },
+              "status": "PARTIAL",
+              "todo_codes": []
+            }
+          },
           "offload_tasks": [],
           "project_diagnostics": {}
         }
@@ -114,20 +456,17 @@
       "ingest": {
         "diagnostics": {
           "odi_pkg_multi_mapping.xml": {
-            "ODI-ING-001:INFO": 1,
-            "ODI-ING-005:ERROR": 1
+            "ODI-ING-001:INFO": 1
           }
         },
-        "exit_code": 2,
+        "exit_code": 0,
         "files_parsed": 1,
-        "files_rejected": 1,
-        "mappings_count": 0,
-        "packages_count": 0,
-        "rejected_files": [
-          "odi_pkg_multi_mapping.xml"
-        ],
-        "reusable_mappings_count": 0,
-        "status": "REJECTED"
+        "files_rejected": 0,
+        "mappings_count": 3,
+        "packages_count": 1,
+        "rejected_files": [],
+        "reusable_mappings_count": 1,
+        "status": "OK"
       }
     },
     "odi_pkg_single_mapping.xml": {

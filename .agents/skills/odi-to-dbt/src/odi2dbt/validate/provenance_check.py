@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal
@@ -24,7 +24,7 @@ from odi2dbt.convert.dbt_emitter import (
 )
 from odi2dbt.core import escaping
 from odi2dbt.models.diagnostics import ConversionDiagnostic
-from odi2dbt.models.ir import MappingIR
+from odi2dbt.models.ir import MappingIR, PackageIR
 
 _SCAN_SUFFIXES: frozenset[str] = frozenset({".sql", ".yml", ".yaml", ".py"})
 _SKIP_DIRS: frozenset[str] = frozenset(
@@ -81,12 +81,14 @@ class IrSourceIndex:
 
     mappings: dict[tuple[str, str], frozenset[str]]
     reusables: dict[tuple[str, str], frozenset[str]]
+    packages: dict[tuple[str, str], frozenset[str]] = field(default_factory=dict)
 
     @classmethod
     def from_ir(
         cls,
         mappings: Sequence[MappingIR],
         reusable_mappings: Sequence[MappingIR] = (),
+        packages: Sequence[PackageIR] = (),
     ) -> IrSourceIndex:
         map_buckets: dict[tuple[str, str], set[str]] = {}
         for m in mappings:
@@ -100,9 +102,15 @@ class IrSourceIndex:
             key = (_norm_name(folder), _norm_name(rm.mapping_name))
             rm_buckets.setdefault(key, set()).add((rm.source_sha256 or "").strip().lower())
 
+        pkg_buckets: dict[tuple[str, str], set[str]] = {}
+        for pkg in packages:
+            key = (_norm_name(pkg.folder_name or "DEFAULT"), _norm_name(pkg.package_name))
+            pkg_buckets.setdefault(key, set()).add((pkg.source_sha256 or "").strip().lower())
+
         return cls(
             mappings={k: frozenset(v) for k, v in map_buckets.items()},
             reusables={k: frozenset(v) for k, v in rm_buckets.items()},
+            packages={k: frozenset(v) for k, v in pkg_buckets.items()},
         )
 
     def lookup(self, header: ProvenanceHeader) -> tuple[str, frozenset[str] | None]:
@@ -141,6 +149,10 @@ class IrSourceIndex:
                 if found_m:
                     return label, frozenset(found_m)
             return label, None
+
+        if header.package:  # the DAG of a package with several mappings
+            label = f"{header.folder}/{header.package}" if header.folder else header.package
+            return label, self.packages.get((folder_norm, _norm_name(header.package)))
 
         return "", None
 
@@ -201,6 +213,8 @@ def _artifact_label(header: ProvenanceHeader) -> str:
         return f"{header.folder}/{header.mapping}" if header.folder else header.mapping
     if header.datastore:
         return header.datastore
+    if header.package:
+        return f"{header.folder}/{header.package}" if header.folder else header.package
     return ""
 
 
