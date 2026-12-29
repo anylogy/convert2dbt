@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 from inf2dbt.analyze.complexity import assess_corpus
+from inf2dbt.analyze.fixed_width import split_fixed_width_sources
 from inf2dbt.analyze.graph import MappingGraph
 from inf2dbt.convert.cosmos_emitter import (
     command_override_key,
@@ -942,6 +943,7 @@ def plan_corpus_hierarchies(
     ``trigger_model`` and ``schedule_timezone`` are the initial ``trigger`` values of every
     proposal; the reviewer approves or edits them per proposal.
     """
+    mappings = split_fixed_width_sources(mappings, overrides)
     assessments, _ = assess_corpus(mappings)
     assessments_by_id = {a.artifact_id: a for a in assessments}
 

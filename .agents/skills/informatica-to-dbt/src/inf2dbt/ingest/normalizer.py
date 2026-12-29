@@ -15,6 +15,7 @@ from inf2dbt.ingest.session_overrides import (
     SEMANTIC_SESSION_KEYS,
     canonicalize_instance_key,
     canonicalize_session_key,
+    get_attr_ci,
     value_only_instance_attrs,
 )
 from inf2dbt.ingest.splitter import (
@@ -420,6 +421,16 @@ def _inline_single_use_mapplet(
     )
 
 
+def _file_reader_command(inst_attrs: dict[str, str]) -> dict[str, str]:
+    """Keep the settings of a file reader that runs a command instead of opening one file."""
+    if get_attr_ci(inst_attrs, "Input Type").lower() != "command":
+        return {}
+    return {
+        "flatfile_reader_command_type": get_attr_ci(inst_attrs, "Command Type"),
+        "flatfile_reader_command": get_attr_ci(inst_attrs, "Command"),
+    }
+
+
 def _extract_semantic_overrides(session: SessionSpec) -> dict[str, dict[str, str]]:
     """Extract runtime-semantic overrides from a SessionSpec."""
     overrides: dict[str, dict[str, str]] = {}
@@ -444,6 +455,7 @@ def _extract_semantic_overrides(session: SessionSpec) -> dict[str, dict[str, str
                 or k.startswith("flatfile_")
             ) and v != "":
                 sem[k] = v
+        sem.update(_file_reader_command(inst_attrs))
         if sem:
             overrides[inst_name] = sem
 

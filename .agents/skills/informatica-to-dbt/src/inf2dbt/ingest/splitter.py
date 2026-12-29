@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -169,6 +170,38 @@ def _extract_flatfile_attrs(elem: etree._Element) -> dict[str, str]:
     return {f"flatfile_{k.lower()}": normalize_text(v) for k, v in ff.attrib.items()}
 
 
+def _fixed_width_layout(elem: etree._Element) -> dict[str, str]:
+    """Return the record layout of a fixed-width source as one JSON attribute.
+
+    A COBOL source nests its fields inside group items, and only the group items are ports.
+    """
+    ff = elem.find("FLATFILE")
+    if ff is None or ff.attrib.get("DELIMITED", "").strip().upper() != "NO":
+        return {}
+    fields: list[dict[str, str]] = []
+    record_length = 0
+    for sf in elem.iter("SOURCEFIELD"):
+        offset = _safe_int(sf.attrib.get("PHYSICALOFFSET"))
+        length = _safe_int(sf.attrib.get("PHYSICALLENGTH"))
+        record_length = max(record_length, (offset or 0) + (length or 0))
+        occurs = sf.attrib.get("OCCURS", "0")
+        if sf.attrib.get("FIELDTYPE") == "GRPITEM" and occurs in ("", "0", "1"):
+            continue
+        fields.append(
+            {
+                "name": sf.attrib.get("NAME", ""),
+                "datatype": sf.attrib.get("DATATYPE", ""),
+                "offset": "" if offset is None else str(offset),
+                "length": "" if length is None else str(length),
+                "picture": sf.attrib.get("PICTURETEXT", ""),
+                "usage": sf.attrib.get("USAGE_FLAGS", ""),
+                "occurs": occurs,
+            }
+        )
+    layout = {"record_length": record_length, "fields": fields}
+    return {"flatfile_layout": json.dumps(layout, separators=(",", ":"))}
+
+
 def _parse_source_elem(elem: etree._Element) -> SourceCatalogEntry:
     name = elem.attrib.get("NAME", "")
     db_type = elem.attrib.get("DATABASETYPE", "")
@@ -195,6 +228,7 @@ def _parse_source_elem(elem: etree._Element) -> SourceCatalogEntry:
         attrs["owner_name"] = elem.attrib["OWNERNAME"]
     attrs.update(_extract_semantic_tableattrs(elem))
     attrs.update(_extract_flatfile_attrs(elem))
+    attrs.update(_fixed_width_layout(elem))
     return SourceCatalogEntry(
         name=name,
         database_type=db_type,

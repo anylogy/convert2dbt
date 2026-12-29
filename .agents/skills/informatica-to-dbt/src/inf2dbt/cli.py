@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from inf2dbt.analyze.complexity import assess_corpus, estimate_pruned_tokens, summarize_corpus
+from inf2dbt.analyze.fixed_width import split_fixed_width_sources
 from inf2dbt.analyze.graph import detect_stateful_local_variables
 from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup
 from inf2dbt.analyze.token_budget import LiteralRedactor, chunk_mapping_ir, prune_mapping_ir
@@ -1699,6 +1700,11 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             )
         )
         return 1
+    # After the approval check: the signed hash covers the IR as ingest wrote it.
+    mappings = split_fixed_width_sources(mappings, overrides)
+    mappings_by_name = {}
+    for m in mappings:
+        mappings_by_name.setdefault((m.folder_name, m.mapping_name), []).append(m)
     cli_allowed = parse_allowed_hosts(args.allowed_api_hosts)
     merged_allowed = list(dict.fromkeys([*load_env_allowed_hosts(), *cli_allowed]))
     timeout_val = args.llm_timeout

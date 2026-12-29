@@ -248,6 +248,13 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         "A transformation uses the row order recorded in overrides.yml row_order; its ports "
         "must be unique per input row.",
     ),
+    "INF-GEN-025": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "A model reads a fixed-width file listed in overrides.yml fixed_width_sources; create "
+        "the relation from landing/ before the first run. A number that does not match its "
+        "picture becomes NULL.",
+    ),
     "INF-SED-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.INFO,

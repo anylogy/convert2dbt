@@ -78,7 +78,19 @@ class OverridesConfig(BaseModel):
     session_variants: dict[str, str] = Field(default_factory=dict)
     command_overrides: dict[str, str] = Field(default_factory=dict)
     row_order: dict[str, list[str]] = Field(default_factory=dict)
+    fixed_width_sources: list[str] = Field(default_factory=list)
     run_id_var: str | None = None
+
+    @field_validator("fixed_width_sources")
+    @classmethod
+    def _validate_fixed_width_sources(cls, value: list[str]) -> list[str]:
+        for key in value:
+            parts = key.split("/")
+            if len(parts) != 2 or not all(part.strip() for part in parts):
+                raise ValueError(f"fixed_width_sources needs '<FOLDER>/<source>', got {key!r}")
+        if len(set(value)) != len(value):
+            raise ValueError("fixed_width_sources lists a source twice")
+        return value
 
     @field_validator("row_order")
     @classmethod

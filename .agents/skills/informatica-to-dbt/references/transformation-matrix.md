@@ -40,6 +40,7 @@ To accept a new attribute, add a rule with the reason it does not change the res
 
 - **Fixed-Width Flat Files / VSAM / XML / HTTP Mediation (`INF-ANA-003`):**
   Route to `OFFLOAD_ETL` and emit an **Apache Hop** manifest under `offload/<workflow>_offload.yml`.
+  When only the source is a fixed-width or COBOL file, a reviewer can list it in `overrides.yml` `fixed_width_sources`: Oracle then reads the file through an external table and dbt keeps the logic (see [overrides.md](overrides.md)).
 - **Java Transformation / C++ Custom Transformation / Side-Effect Stored Procedure (`INF-GEN-001`):**
   Route to `MANUAL_REDESIGN` or Apache Hop; emit documented `-- TODO(inf2dbt)` stubs instead of inventing SQL.
 - **Transaction Control:**

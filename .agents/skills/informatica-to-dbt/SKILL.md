@@ -93,7 +93,7 @@ inf2dbt assess --ir-dir .inf2dbt/ir [--max-tokens 16000] --include-diagnostics \
   --fields mapping,activity,complexity,route,tokens,triggers
 ```
 
-Summarize for the user: active vs `DORMANT` mappings, complexity tiers (`LOW` to `VERY_HIGH`), `OFFLOAD_ETL` candidates (VSAM, fixed-width, procedural logic), and every `INF-ING-*` / `INF-ANA-*` diagnostic (`--include-diagnostics` prints the `INF-ANA-*` list).
+Summarize for the user: active vs `DORMANT` mappings, complexity tiers (`LOW` to `VERY_HIGH`), `OFFLOAD_ETL` candidates (VSAM, fixed-width, procedural logic; `INF-ANA-003` names the sources that `fixed_width_sources` in `overrides.yml` can split so that dbt keeps the logic), and every `INF-ING-*` / `INF-ANA-*` diagnostic (`--include-diagnostics` prints the `INF-ANA-*` list).
 Without `--exec-logs` every mapping is `UNKNOWN`, not active: say so, and ask for the session log export if the user wants a dormant audit (default window `--lookback-days 365`).
 Without `--params`, `$$` parameters take their default from the export; ask for the `.par` / `.prm` files when the mappings use parameters.
 Skip dormant mappings only after the user agrees.
