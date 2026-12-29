@@ -355,7 +355,7 @@ def test_is_spaces_and_is_number_dialect_specific_forms() -> None:
 
 @pytest.mark.parametrize("dialect", ("postgres", "oracle", "teradata", "spark", "trino"))
 def test_is_number_emitted_regex_matches_powercenter_grammar(dialect: str) -> None:
-    res = translate_expression("IS_NUMBER(x)", target_dialect=dialect)
+    res = translate_expression("IS_NUMBER(x)", target_dialect=dialect, is_condition=True)
     assert res.diagnostics == []
     parsed = sqlglot.parse_one(res.sql, read=dialect)
     literals = [lit.this for lit in parsed.find_all(sqlglot.exp.Literal) if lit.is_string]

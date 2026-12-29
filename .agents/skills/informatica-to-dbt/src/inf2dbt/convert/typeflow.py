@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import lru_cache
 
@@ -21,6 +21,7 @@ import sqlglot
 from sqlglot import exp
 
 from inf2dbt.convert.dialects import target_write_dialect
+from inf2dbt.convert.empty_strings import may_be_empty
 from inf2dbt.convert.expr_translator import (
     RUN_ID_SQL,
     TextConversionError,
@@ -278,6 +279,8 @@ class ValueType(StrEnum):
 class ValueInfo:
     kind: ValueType = ValueType.UNKNOWN
     is_run_id: bool = False
+    # Oracle only: PowerCenter can compute '' here, which Oracle stores as NULL.
+    may_be_empty: bool = False
 
 
 class ViolationKind(StrEnum):
@@ -355,21 +358,22 @@ def combine_branch_types(infos: list[ValueInfo]) -> ValueInfo:
     TEXT so downstream numeric/temporal assignments or comparisons fail closed.
     """
     any_run_id = any(i.is_run_id for i in infos)
+    any_empty = any(i.may_be_empty for i in infos)
     non_null = [i.kind for i in infos if i.kind != ValueType.NULL]
     if not non_null:
         return ValueInfo(ValueType.NULL, is_run_id=any_run_id)
     if ValueType.TEXT in non_null:
-        return ValueInfo(ValueType.TEXT, is_run_id=any_run_id)
+        return ValueInfo(ValueType.TEXT, is_run_id=any_run_id, may_be_empty=any_empty)
     known = [k for k in non_null if k != ValueType.UNKNOWN]
     if not known:
-        return ValueInfo(ValueType.UNKNOWN, is_run_id=any_run_id)
+        return ValueInfo(ValueType.UNKNOWN, is_run_id=any_run_id, may_be_empty=any_empty)
     unique = set(known)
     if len(unique) == 1:
         only = next(iter(unique))
         if ValueType.UNKNOWN in non_null:
-            return ValueInfo(ValueType.UNKNOWN, is_run_id=any_run_id)
+            return ValueInfo(ValueType.UNKNOWN, is_run_id=any_run_id, may_be_empty=any_empty)
         return ValueInfo(only, is_run_id=any_run_id)
-    return ValueInfo(ValueType.UNKNOWN, is_run_id=any_run_id)
+    return ValueInfo(ValueType.UNKNOWN, is_run_id=any_run_id, may_be_empty=any_empty)
 
 
 def _sanitize_jinja(
@@ -912,6 +916,10 @@ def evaluate_sql(
         return ValueInfo(ValueType.UNKNOWN)
 
     result = _eval(tree)
+    if normalize_dialect(dialect) == "oracle":
+        result = replace(
+            result, may_be_empty=may_be_empty(tree, lambda c: _lookup_col(c).may_be_empty)
+        )
 
     run_id_v = next((v for v in violations if v.kind == ViolationKind.RUN_ID_AS_NUMBER), None)
     if run_id_v is not None:
@@ -1070,6 +1078,12 @@ class MappingTypeFlow:
             return hit
         return ValueInfo(classify_datatype(fallback_datatype))
 
+    def untracked_info(self, datatype: str | None) -> ValueInfo:
+        """Info for a port whose value is computed out of sight, such as a mapplet's."""
+        kind = classify_datatype(datatype)
+        oracle = normalize_dialect(self.target_dialect) == "oracle"
+        return ValueInfo(kind, may_be_empty=oracle and kind == ValueType.TEXT)
+
     def incoming_info(
         self,
         src_pair: tuple[str, str] | None,
@@ -1135,7 +1149,11 @@ class MappingTypeFlow:
             if inferred.kind not in (ValueType.UNKNOWN, ValueType.NULL)
             else target_kind
         )
-        return expr_sql, ValueInfo(eff_kind, is_run_id=inferred.is_run_id)
+        return expr_sql, ValueInfo(
+            eff_kind,
+            is_run_id=inferred.is_run_id,
+            may_be_empty=inferred.may_be_empty and eff_kind == ValueType.TEXT,
+        )
 
     def _as_text(
         self,
@@ -1237,7 +1255,11 @@ class MappingTypeFlow:
             if upstream_info.kind not in (ValueType.UNKNOWN, ValueType.NULL)
             else target_kind
         )
-        return expr_sql, ValueInfo(eff_kind, is_run_id=upstream_info.is_run_id)
+        return expr_sql, ValueInfo(
+            eff_kind,
+            is_run_id=upstream_info.is_run_id,
+            may_be_empty=upstream_info.may_be_empty and eff_kind == ValueType.TEXT,
+        )
 
     def check_condition(
         self,

@@ -47,7 +47,8 @@ def test_oracle_exadata_19c_emits_no_sql_boolean_literals(
     expr: str,
     expected_oracle: str,
 ) -> None:
-    res = translate_expression(expr, target_dialect="oracle")
+    is_condition = not expected_oracle.endswith("END")
+    res = translate_expression(expr, target_dialect="oracle", is_condition=is_condition)
     assert res.diagnostics == []
     assert res.sql == expected_oracle
     assert "TRUE" not in res.sql.upper()

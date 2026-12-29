@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from inf2dbt.core.scd2 import Scd2Target
 from inf2dbt.models.ir import MappletIR
-from inf2dbt.models.proposal import Materialization, ModelLayer
+from inf2dbt.models.proposal import Materialization, ModelLayer, check_timezone
 
 _DBT_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ROW_ORDER_RE = re.compile(r"^\s*([A-Za-z_$][\w$#]*)(?:\s+(asc|desc))?\s*$", re.IGNORECASE)
@@ -88,6 +88,8 @@ class OverridesConfig(BaseModel):
     fixed_width_sources: list[str] = Field(default_factory=list)
     scd2_targets: dict[str, Scd2Entry | Literal[False]] = Field(default_factory=dict)
     run_id_var: str | None = None
+    # Time zone of the PowerCenter node, for SESSSTARTTIME.
+    session_timezone: str | None = None
 
     @field_validator("fixed_width_sources")
     @classmethod
@@ -137,6 +139,11 @@ class OverridesConfig(BaseModel):
                 f"(matching [A-Za-z_][A-Za-z0-9_]*), got '{value}'"
             )
         return cleaned
+
+    @field_validator("session_timezone")
+    @classmethod
+    def _validate_session_timezone(cls, value: str | None) -> str | None:
+        return None if value is None else check_timezone(value, "session_timezone")
 
     @field_validator("command_overrides")
     @classmethod

@@ -246,13 +246,14 @@ def test_sq_override_that_cannot_be_bound_or_resolved_blocks(override: str, reas
 
 
 def test_pm_builtins_and_session_start_time_translate_to_literals() -> None:
-    from inf2dbt.convert.expr_translator import translate_expression
+    from inf2dbt.convert.expr_translator import translate_expression, use_session_timezone
 
     r = translate_expression("$PMMappingName || '-' || $PMFooBar", target_dialect="postgres",
                              pm_builtins={"pmmappingname": "m_x"})
     assert "'m_x'" in r.sql
     assert "var('pmfoobar')" in r.sql.replace('"', "'")
-    r = translate_expression("SESSSTARTTIME", target_dialect="postgres")
+    with use_session_timezone("UTC"):
+        r = translate_expression("SESSSTARTTIME", target_dialect="postgres")
     assert "run_started_at" in r.sql
 
 

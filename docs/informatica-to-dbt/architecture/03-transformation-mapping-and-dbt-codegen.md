@@ -84,7 +84,9 @@ The table is the single place to review what the converter ignores.
    - `IIF(c, a, b)` -> `CASE WHEN c THEN a ELSE b END`
    - `DECODE(TRUE, c1, r1, c2, r2, d)` -> searched `CASE WHEN c1 THEN r1 WHEN c2 THEN r2 ELSE d END`
    - `ISNULL(x)` -> `(x IS NULL)`; `IIF(ISNULL(x), y, x)` -> `COALESCE(x, y)`
-   - `SYSDATE` -> `CURRENT_TIMESTAMP()`; `SESSSTARTTIME` -> `{{ run_started_at }}`
+   - `SYSDATE` -> `CURRENT_TIMESTAMP()`; `SESSSTARTTIME` -> `run_started_at` in the `session_timezone` of `overrides.yml` (blocked without it)
+   - Oracle only (`empty_strings.py`): tests that depend on `''` or NULL are rewritten before the lowering, because Oracle stores `''` as NULL. `ValueInfo.may_be_empty` carries the risk from port to port, and a test on such a column blocks.
+   - Oracle only: truth values become `1` / `0` and numeric conditions `n <> 0`, because 19c has no BOOLEAN
    - `DATE_DIFF`, `ADD_TO_DATE`, `TO_DATE`, `REPLACECHR`, `REG_MATCH`, `IS_SPACES` -> dialect-native `sqlglot` expressions or reusable `macros/infa_compat/` Jinja macros.
    - `TO_INTEGER` / `TO_BIGINT` honour the truncate-or-round flag on an exact decimal; `TO_CHAR` without a format, `||`, `CONCAT` and string functions turn numbers into plain decimal text and dates into the session date format, and block when the value's datatype is unknown (see `references/expression-functions.md`).
    - Ignore PowerCenter's boilerplate `DEFAULTVALUE="ERROR('transformation error')"` on output ports unless explicitly invoked inside an active `EXPRESSION`.

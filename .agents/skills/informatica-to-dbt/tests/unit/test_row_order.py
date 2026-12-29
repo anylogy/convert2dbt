@@ -288,3 +288,30 @@ def test_plan_rejects_duplicate_variable_names() -> None:
     )
     with pytest.raises(RowStateError):
         plan_row_state(node)
+
+
+@pytest.mark.parametrize("step", ["v_N + 1", "v_N + AMT", "IIF(K = 'b', v_N + 1, v_N)"])
+def test_oracle_sql_has_no_untyped_null_column(step: str) -> None:
+    """Oracle refuses to add a number to a bare NULL column (ORA-00932)."""
+    m = _expr(_var("v_N", step, scale=2), _out("N", "v_N", scale=2))
+    res, sql = _convert(m, ["ID"], "oracle")
+    assert res.status == "CONVERTED", [d.message for d in res.diagnostics]
+    assert "set_to" not in sql
+    assert "null) as" not in sql.lower()
+
+
+def test_oracle_previous_value_of_a_trimmed_key_keeps_blank_apart_from_null() -> None:
+    m = _expr(
+        _var("v_K", "LTRIM(RTRIM(K))", "string"),
+        _var("v_NEW", "IIF(v_K != v_PREV, 1, 0)"),
+        _var("v_PREV", "v_K", "string"),
+        _out("N", "v_NEW"),
+    )
+    res, sql = _convert(m, ["ID"], "oracle")
+    assert res.status == "CONVERTED", [d.message for d in res.diagnostics]
+    assert sql.count("CHR(0)") == 2  # the stored previous value and the current one
+    m = _expr(
+        _var("v_NEW", "IIF(v_PREV = '', 1, 0)"), _var("v_PREV", "K", "string"), _out("N", "v_NEW")
+    )
+    res, _ = _convert(m, ["ID"], "oracle")
+    assert any("compared with ''" in d.message for d in res.diagnostics)

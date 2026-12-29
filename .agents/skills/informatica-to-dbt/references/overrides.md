@@ -34,6 +34,7 @@ Recomputing the hashes by hand does not help: the signature covers them.
 | `fixed_width_sources` | `["<FOLDER>/<source>", ...]` | Fixed-width or COBOL source files that Oracle reads as text, so that dbt keeps the mapping logic instead of offloading it (`INF-ANA-003`). See below. |
 | `scd2_targets` | `{"<FOLDER>/<mapping>/<target instance>": {<role>: <column>, ...} \| false}` | The role of every column of an SCD Type 2 history table, so that a dbt snapshot keeps its history. `false` records that the target is not a history table. |
 | `run_id_var` | `<dbt_var_name>` (matching `[A-Za-z_][A-Za-z0-9_]*`) | Opt-in dbt var name carrying a numeric run id for `$PMWorkflowRunId` (`INF-GEN-006`). When omitted, `$PMWorkflowRunId` stays `'{{ invocation_id }}'` and numeric uses fail closed. |
+| `session_timezone` | An IANA time zone name, for example `Europe/Istanbul` | The time zone of the PowerCenter node, which `SESSSTARTTIME` uses. Without it, `SESSSTARTTIME` blocks (`INF-GEN-006`). |
 | `command_overrides` | `{"<FOLDER>/<workflow>/<task instance>": <shell command>}` | The reviewed replacement for a PowerCenter Command task (`INF-DAG-007`). Without an entry, the DAG task fails closed. |
 
 Parameter and variable values come from `--params` files at ingest, not from `overrides.yml`.
@@ -159,6 +160,7 @@ scd2_targets:
     surrogate_key: EMPLOYEE_KEY
     replaced_instances: [DIM_EMPLOYEE_CLOSE]
 run_id_var: workflow_run_id
+session_timezone: Europe/Istanbul
 command_overrides:
   "HR/wf_employees_load/cmd_archive_files": "/opt/airflow/scripts/archive_hr_files.sh"
 ```

@@ -8,6 +8,7 @@ from inf2dbt.convert.expr_translator import (
     strip_jinja_for_sqlglot,
     translate_expression,
     transpile_sql_override,
+    use_session_timezone,
 )
 from inf2dbt.models.diagnostics import ErrorSeverity
 
@@ -45,7 +46,10 @@ def test_functional_in_date_and_string_helpers() -> None:
     assert r_diff.diagnostics == []
     sqlglot.parse_one(r_diff.sql, read="duckdb")
 
-    r_add = translate_expression("ADD_TO_DATE(SESSSTARTTIME, 'D', -10)", target_dialect="postgres")
+    with use_session_timezone("UTC"):
+        r_add = translate_expression(
+            "ADD_TO_DATE(SESSSTARTTIME, 'D', -10)", target_dialect="postgres"
+        )
     assert r_add.diagnostics == []
     assert "{{ run_started_at" in r_add.sql
     sqlglot.parse_one(strip_jinja_for_sqlglot(r_add.sql), read="postgres")

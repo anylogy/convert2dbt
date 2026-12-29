@@ -31,6 +31,7 @@ from inf2dbt.convert.dialects import (
     InformaticaDialect,
     target_write_dialect,
 )
+from inf2dbt.convert.empty_strings import EmptyStringError, rewrite_empty_strings
 from inf2dbt.core import escaping
 from inf2dbt.core.redaction import redact_secrets
 from inf2dbt.models.diagnostics import ConversionDiagnostic
@@ -285,6 +286,19 @@ def _validate_run_id_var(run_id_var: str | None) -> str | None:
     return cleaned
 
 
+_SESSION_TIMEZONE: ContextVar[str | None] = ContextVar("_SESSION_TIMEZONE", default=None)
+
+
+@contextmanager
+def use_session_timezone(name: str | None) -> Iterator[None]:
+    """Scope the PowerCenter node's time zone, which SESSSTARTTIME needs."""
+    token = _SESSION_TIMEZONE.set(name)
+    try:
+        yield
+    finally:
+        _SESSION_TIMEZONE.reset(token)
+
+
 def get_run_id_var() -> str | None:
     """Return the active opt-in numeric run-id dbt var name, or None."""
     return _RUN_ID_VAR.get()
@@ -495,8 +509,20 @@ def _find_matching_paren(text: str, open_idx: int) -> int:
 
 
 def _session_start_sql(dialect: str) -> str:
-    """SESSSTARTTIME as a timestamp literal of the dbt run start (UTC, microseconds)."""
-    stamp = """{{ run_started_at.strftime("%Y-%m-%d %H:%M:%S.%f") }}"""
+    """SESSSTARTTIME as a timestamp literal of the dbt run start, in session_timezone.
+
+    PowerCenter uses the clock of its own node, and dbt's run_started_at is in UTC.
+    """
+    zone = _SESSION_TIMEZONE.get()
+    if zone is None:
+        raise _ExpressionTranslationError(
+            "SESSSTARTTIME is the local time of the PowerCenter node, and dbt records the run "
+            "start in UTC. Set session_timezone in overrides.yml to the time zone of the "
+            "PowerCenter node, for example Europe/Istanbul",
+            code="INF-GEN-006",
+        )
+    local = f'run_started_at.astimezone(modules.pytz.timezone("{zone}"))'
+    stamp = f"""{{{{ {local}.strftime("%Y-%m-%d %H:%M:%S.%f") }}}}"""
     if dialect == "tsql":
         return f"CAST('{stamp}' AS DATETIME2)"
     return f"TIMESTAMP '{stamp}'"
@@ -3237,6 +3263,101 @@ def _parse_single_infa_expression(text: str) -> exp.Expression | None:
     return stmts[0]
 
 
+def _oracle_booleans(node: exp.Expression, *, is_condition: bool) -> exp.Expression:
+    """Write each truth value as 1 or 0 and each number used as a condition as ``n <> 0``.
+
+    Oracle 19c has no BOOLEAN type: a condition cannot be a column or a CASE result, and a
+    number cannot be a condition. Oracle 23 accepts both, so only 19c would fail.
+    """
+    if isinstance(node, exp.Paren):
+        node.set("this", _oracle_booleans(node.this, is_condition=is_condition))
+        return node
+    is_predicate = isinstance(node, (exp.Predicate, exp.Connector, exp.Not)) or (
+        isinstance(node, exp.Anonymous) and node.name.upper() == "REGEXP_LIKE"
+    )
+    for key, value in list(node.args.items()):
+        inner = isinstance(node, (exp.Connector, exp.Not)) or (
+            isinstance(node, exp.If) and key == "this" and not _is_simple_case_when(node)
+        )
+        if isinstance(value, exp.Expression):
+            node.set(key, _oracle_booleans(value, is_condition=inner))
+        elif isinstance(value, list):
+            node.set(
+                key,
+                [
+                    _oracle_booleans(v, is_condition=inner) if isinstance(v, exp.Expression) else v
+                    for v in value
+                ],
+            )
+    if is_predicate and not is_condition:
+        if isinstance(node, exp.Is):
+            one, zero = exp.Literal.number(1), exp.Literal.number(0)
+            return exp.Case(ifs=[exp.If(this=node, true=one)], default=zero)
+        return exp.Case(
+            ifs=[
+                exp.If(this=node.copy(), true=exp.Literal.number(1)),
+                exp.If(this=exp.Not(this=exp.paren(node)), true=exp.Literal.number(0)),
+            ]
+        )
+    if is_condition and isinstance(node, (exp.Column, exp.Case, exp.Literal, exp.Coalesce)):
+        return exp.NEQ(this=node, expression=exp.Literal.number(0))
+    return node
+
+
+def _is_simple_case_when(node: exp.If) -> bool:
+    return isinstance(node.parent, exp.Case) and node.parent.this is not None
+
+
+def _keep_empty_strings(
+    parsed: exp.Expression,
+    *,
+    col_types: Mapping[object, object] | None,
+    sentinels: Mapping[str, str],
+    is_condition: bool,
+    col_type_map: Mapping[tuple[str | None, str], str],
+    var_type_map: Mapping[str, str],
+    string_vars: frozenset[str],
+) -> exp.Expression:
+    """Rewrite tests that depend on '' or NULL for Oracle (see empty_strings.py)."""
+    opaque = {
+        str(key[1] if isinstance(key, tuple) else key).lower()
+        for key, info in (col_types or {}).items()
+        if getattr(info, "may_be_empty", False)
+    }
+    never_null = {token.lower() for token, sql in sentinels.items() if sql.startswith("'{{ var(")}
+
+    def _is_text(node: exp.Expression) -> bool:
+        try:
+            lowered = _lower_infa_tree(
+                node,
+                dialect="oracle",
+                used_macros=[],
+                result_scale=None,
+                order_by=None,
+                default_date_format=DEFAULT_INFA_DATE_FORMAT,
+                col_type_map=col_type_map,
+                var_type_map=var_type_map,
+                string_vars=string_vars,
+            )
+        except (_ExpressionTranslationError, EmptyStringError):
+            return True
+        kind = _infer_expr_value_kind(
+            lowered,
+            col_type_map=col_type_map,
+            var_type_map=var_type_map,
+            string_vars=string_vars,
+        )
+        return kind in ("text", "unknown")
+
+    return rewrite_empty_strings(
+        parsed,
+        opaque=lambda column: column.name.lower() in opaque,
+        never_null=lambda column: column.name.lower() in never_null,
+        is_text=_is_text,
+        is_condition=is_condition,
+    )
+
+
 def translate_expression(
     expression: str,
     *,
@@ -3251,6 +3372,7 @@ def translate_expression(
     col_types: Mapping[object, object] | None = None,
     var_types: Mapping[str, object] | None = None,
     run_id_var: str | None = None,
+    is_condition: bool = False,
 ) -> TranslationResult:
     """Translate an Informatica expression into target-dialect SQL via sqlglot.
 
@@ -3269,6 +3391,8 @@ def translate_expression(
     run_id_var: optional dbt var name carrying a numeric run id for $PMWorkflowRunId.
         When set (or active via use_run_id_var), $PMWorkflowRunId lowers to a numeric-cast
         dbt var instead of the invocation_id UUID string.
+    is_condition: the expression is a filter, router or join condition, where NULL acts like
+        FALSE. Oracle tests for an empty string are shorter there.
     """
     dialect = normalize_dialect(target_dialect)
     string_var_names = frozenset(v.lstrip("$").lower() for v in string_vars)
@@ -3283,21 +3407,30 @@ def translate_expression(
     if not raw:
         return TranslationResult(sql="NULL", diagnostics=diagnostics)
 
-    masked, all_sentinels = _mask_template_tokens(
-        raw,
-        string_vars=string_var_names,
-        pm_builtins=pm_builtins,
-        dialect=dialect,
-        source_artifact=source_artifact,
-        node_name=node_name,
-        diagnostics=diagnostics,
-        run_id_var=run_id_var,
-    )
-
     try:
+        masked, all_sentinels = _mask_template_tokens(
+            raw,
+            string_vars=string_var_names,
+            pm_builtins=pm_builtins,
+            dialect=dialect,
+            source_artifact=source_artifact,
+            node_name=node_name,
+            diagnostics=diagnostics,
+            run_id_var=run_id_var,
+        )
         parsed = _parse_single_infa_expression(masked)
         if parsed is None:
             return TranslationResult(sql="NULL", diagnostics=diagnostics)
+        if dialect == "oracle":
+            parsed = _keep_empty_strings(
+                parsed,
+                col_types=col_types,
+                sentinels=all_sentinels,
+                is_condition=is_condition,
+                col_type_map=col_type_map,
+                var_type_map=var_type_map,
+                string_vars=string_var_names,
+            )
         transformed = _lower_infa_tree(
             parsed,
             dialect=dialect,
@@ -3310,19 +3443,33 @@ def translate_expression(
             string_vars=string_var_names,
         )
         _check_no_informatica_functions(transformed)
+        if dialect == "oracle":
+            transformed = _oracle_booleans(transformed.copy(), is_condition=is_condition)
+            constant = transformed.unnest()
+            if isinstance(constant, exp.Boolean) and not is_condition:
+                transformed = exp.Literal.number(1 if constant.this else 0)
         # The default copy also resets parent links, which the boolean rules read.
         rendered = transformed.sql(
             dialect=target_write_dialect(dialect),
             comments=False,
             unsupported_level=ErrorLevel.RAISE,
         )
-    except (ParseError, TokenError, UnsupportedError, _ExpressionTranslationError) as exc:
+    except (
+        ParseError,
+        TokenError,
+        UnsupportedError,
+        _ExpressionTranslationError,
+        EmptyStringError,
+    ) as exc:
         reason = (
             "Unable to translate"
-            if isinstance(exc, _ExpressionTranslationError)
+            if isinstance(exc, (_ExpressionTranslationError, EmptyStringError))
             else "Unable to parse"
         )
-        code = exc.code if isinstance(exc, _ExpressionTranslationError) else "INF-PRS-002"
+        if isinstance(exc, EmptyStringError):
+            code = "INF-GEN-006"
+        else:
+            code = exc.code if isinstance(exc, _ExpressionTranslationError) else "INF-PRS-002"
         diagnostics.append(
             ConversionDiagnostic.from_code(
                 code,
@@ -3362,15 +3509,15 @@ def transpile_sql_override(
     if not raw:
         return TranslationResult(sql="", diagnostics=diagnostics)
 
-    masked, var_sentinels = _mask_template_tokens(
-        raw,
-        pm_builtins=pm_builtins,
-        dialect=dst,
-        native_sql=True,
-        run_id_var=run_id_var,
-    )
     write_dialect = target_write_dialect(dst)
     try:
+        masked, var_sentinels = _mask_template_tokens(
+            raw,
+            pm_builtins=pm_builtins,
+            dialect=dst,
+            native_sql=True,
+            run_id_var=run_id_var,
+        )
         parsed = [s for s in sqlglot.parse(masked, read=src) if s is not None]
         if not parsed:
             return TranslationResult(sql="", diagnostics=diagnostics)
@@ -3383,14 +3530,17 @@ def transpile_sql_override(
             )
             for stmt in parsed
         ).strip()
-    except (ParseError, TokenError, UnsupportedError) as exc:
+    except (ParseError, TokenError, UnsupportedError, _ExpressionTranslationError) as exc:
+        blocked = isinstance(exc, _ExpressionTranslationError)
+        code = "INF-GEN-006" if blocked else "INF-PRS-001"
+        reason = "Cannot convert" if blocked else "sqlglot parse error transpiling"
         diagnostics.append(
             ConversionDiagnostic.from_code(
-                "INF-PRS-001",
+                code,
                 source_artifact=source_artifact,
                 node_name=node_name,
                 message=strip_ansi(
-                    f"sqlglot parse error transpiling SQL override ({src} -> {dst}): {exc}"
+                    f"{reason} SQL override ({src} -> {dst}): {exc}"
                 ),
             )
         )
@@ -3398,7 +3548,7 @@ def transpile_sql_override(
         return TranslationResult(
             sql=(
                 "SELECT NULL AS _todo_sql_override "
-                f"/* {TODO_MARKER}: INF-PRS-001 {safe_comment} */"
+                f"/* {TODO_MARKER}: {code} {safe_comment} */"
             ),
             diagnostics=diagnostics,
         )

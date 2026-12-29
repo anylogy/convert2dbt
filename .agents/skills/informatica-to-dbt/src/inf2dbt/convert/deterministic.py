@@ -33,6 +33,7 @@ from inf2dbt.convert.dbt_emitter import (
     strip_provenance_header,
 )
 from inf2dbt.convert.dialects import target_write_dialect
+from inf2dbt.convert.empty_strings import MARK_EMPTY
 from inf2dbt.convert.expr_translator import (
     RUN_ID_VAR_RE,
     TODO_MARKER,
@@ -1767,6 +1768,22 @@ def _resolve_input_port_default(
         return checked_sql, raw_src_expr, eff_info, "TODO(inf2dbt)" in checked_sql
     if "TODO(inf2dbt)" in checked_sql:
         return checked_sql, "NULL", eff_info, True
+    if eff_info.may_be_empty:
+        # Only NULL takes the default, and Oracle cannot tell NULL from an empty string.
+        diagnostics.append(
+            ConversionDiagnostic.from_code(
+                "INF-GEN-006",
+                source_artifact=source_artifact,
+                node_name=node_name,
+                message=(
+                    f"Blocked for review: input port '{port.name}' has the default {default} for "
+                    "NULL, but its value was computed by an earlier transformation and can also "
+                    "be an empty string. Oracle stores both as NULL."
+                ),
+            )
+        )
+        todo = f"null /* TODO(inf2dbt): INF-GEN-006 default of {escaping.sql_comment(port.name)} */"
+        return todo, "NULL", ValueInfo(classify_datatype(port.datatype)), True
 
     dres = translate_expression(
         default,
@@ -2094,11 +2111,16 @@ def _lower_row_state(
             wanted: list[tuple[str, PortIR, str]] = []
             for item in stage:
                 if isinstance(item, LagItem):
-                    wanted.append((f"{item.symbol}_now", item.port, item.port.name))
+                    now = item.port.name
+                    if oracle and is_string_port(item.port):
+                        now = f"{MARK_EMPTY}({now})"
+                    wanted.append((f"{item.symbol}_now", item.port, now))
                 elif isinstance(item, CarryItem):
                     flag = item.port.model_copy(update={"datatype": "integer", "scale": 0})
-                    wanted.append((f"{item.symbol}_is_set", flag, item.is_set))
-                    wanted.append((f"{item.symbol}_set_to", item.port, item.set_value))
+                    if not item.never_set:
+                        wanted.append((f"{item.symbol}_is_set", flag, item.is_set))
+                    if not item.set_to_null:
+                        wanted.append((f"{item.symbol}_set_to", item.port, item.set_value))
                     if item.adds:
                         wanted.append((f"{item.symbol}_added", item.port, item.added))
             cols: dict[str, str] = {}
@@ -2160,15 +2182,19 @@ def _lower_row_state(
                     first = _initial_value_sql(
                         item.port, target_dialect=target_dialect, compared_only=False
                     )
-                    island = _unique_internal_col(_sql_ident(f"inf_{name}_island"), used_cols)
-                    islands.append(
-                        f"sum({cols[f'{name}_is_set']}) over ({running}) as {island}"
-                    )
-                    window = f"over (partition by {island} {running})"
-                    base = (
-                        f"case when {island} = 0 then {first} "
-                        f"else first_value({cols[f'{name}_set_to']}) {window} end"
-                    )
+                    if item.never_set:
+                        window = f"over ({running})"
+                        base = first
+                    else:
+                        island = _unique_internal_col(_sql_ident(f"inf_{name}_island"), used_cols)
+                        islands.append(
+                            f"sum({cols[f'{name}_is_set']}) over ({running}) as {island}"
+                        )
+                        window = f"over (partition by {island} {running})"
+                        base = f"case when {island} = 0 then {first} end"
+                        if not item.set_to_null:
+                            set_to = f"first_value({cols[f'{name}_set_to']}) {window}"
+                            base = f"case when {island} = 0 then {first} else {set_to} end"
                     sql = base
                     if item.adds:
                         added = cols[f"{name}_added"]
@@ -2183,6 +2209,9 @@ def _lower_row_state(
                 )
                 in_map[name] = column
                 types[name] = ValueInfo(classify_datatype(item.port.datatype))
+                if isinstance(item, CarryItem):
+                    # A string variable starts as ''.
+                    types[name] = typeflow.untracked_info(item.port.datatype)
             for projections in (islands, values):
                 if projections:
                     block = CteBlock(
@@ -2308,6 +2337,7 @@ def _lower_filter_node(
             source_artifact=source_artifact,
             node_name=node.instance_name,
             col_types=col_types,
+            is_condition=True,
         )
         diagnostics.extend(cond_res.diagnostics)
         where_cond = typeflow.check_condition(
@@ -2403,6 +2433,7 @@ def _lower_router_node(
             source_artifact=source_artifact,
             node_name=node.instance_name,
             col_types=col_types,
+            is_condition=True,
         )
         diagnostics.extend(res.diagnostics)
         translated_groups[grp] = typeflow.check_condition(
@@ -2728,6 +2759,7 @@ def _lower_joiner_node(
             source_artifact=source_artifact,
             node_name=node.instance_name,
             col_types=col_types,
+            is_condition=True,
         )
         diagnostics.extend(cond_res.diagnostics)
         checked_cond = typeflow.check_condition(
@@ -3331,6 +3363,7 @@ def _lower_lookup_node(
             target_dialect=target_dialect,
             source_artifact=source_artifact,
             node_name=node.instance_name,
+            is_condition=True,
         )
         diagnostics.extend(res.diagnostics)
         term_sql = typeflow.check_condition(
@@ -6012,7 +6045,7 @@ def _lower_node_chain(
                     typeflow.set_port(
                         inst_name,
                         out_p.name,
-                        ValueInfo(classify_datatype(out_p.datatype)),
+                        typeflow.untracked_info(out_p.datatype),
                     )
                 cte_available[cte_name] = avail
                 continue
@@ -6170,7 +6203,7 @@ def _lower_node_chain(
                     typeflow.set_port(
                         inst_name,
                         out_p.name,
-                        ValueInfo(classify_datatype(out_p.datatype)),
+                        typeflow.untracked_info(out_p.datatype),
                     )
                 cte_available[cte_name] = avail
                 continue
@@ -6899,7 +6932,7 @@ def _generate_mapplet_macro_sql(
         wrap_projs.append(f"{arg_sentinels[in_p.name]} as {col_alias}")
         initial_port_locations[(synth_in.instance_name, in_p.name)] = (input_wrap_name, col_alias)
         avail_wrap[(synth_in.instance_name, in_p.name)] = col_alias
-        tf.set_port(synth_in.instance_name, in_p.name, ValueInfo(classify_datatype(in_p.datatype)))
+        tf.set_port(synth_in.instance_name, in_p.name, tf.untracked_info(in_p.datatype))
     if not wrap_projs:
         wrap_projs.append("1 as mplt_in_dummy")
     if row_preserving:

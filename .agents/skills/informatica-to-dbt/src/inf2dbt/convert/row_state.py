@@ -69,6 +69,19 @@ class CarryItem:
     def symbol(self) -> str:
         return self.port.name
 
+    @property
+    def never_set(self) -> bool:
+        """True for a plain running total: no row starts it again."""
+        return all(_unwrap(leaf) == "0" for leaf in _result_leaves(self.is_set))
+
+    @property
+    def set_to_null(self) -> bool:
+        """True when a row that sets the variable can only set it to NULL.
+
+        Such a column would be an untyped NULL, which Oracle refuses to add to a number.
+        """
+        return all(_unwrap(leaf).upper() == "NULL" for leaf in _result_leaves(self.set_value))
+
 
 StateItem = LagItem | CounterItem | CarryItem
 
@@ -412,6 +425,13 @@ def _refuse_visible_empty_strings(
             raise RowStateError(
                 f"the previous value of '{lag.port.name}' is used outside a comparison, and "
                 "Oracle cannot hold its initial empty string"
+            )
+        ops = "|".join(re.escape(op) for op in _CMP_OPS)
+        empty = rf"\b{lag.symbol}\s*(?:{ops})\s*''(?!')|(?<!')''\s*(?:{ops})\s*{lag.symbol}\b"
+        if any(re.search(empty, t, re.IGNORECASE) for t in texts):
+            raise RowStateError(
+                f"the previous value of '{lag.port.name}' is compared with '', and Oracle "
+                "stores an empty string as NULL"
             )
     for name, item in carries.items():
         if not is_string_port(item.port):
