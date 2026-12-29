@@ -31,6 +31,7 @@ Recomputing the hashes by hand does not help: the signature covers them.
 | `datatype_overrides` | `{<Informatica datatype>: <target SQL type>}` | The target type for an Informatica datatype, for example `{"xmltype": "text"}`. A datatype with no built-in mapping is blocked (`INF-GEN-006`) until you set one here. |
 | `session_variants` | `{"<FOLDER>/<mapping>": <session name>}` | Which session's overrides apply when one mapping runs in several sessions with conflicting settings (`INF-ANA-002`, `INF-GEN-023`). |
 | `row_order` | `{"<FOLDER>/<mapping>/<transformation>": [<input port> [asc \| desc], ...]}` | The order in which PowerCenter fed rows to an Expression or Aggregator (`INF-GEN-006`). See below. |
+| `fixed_width_sources` | `["<FOLDER>/<source>", ...]` | Fixed-width or COBOL source files that Oracle reads as text, so that dbt keeps the mapping logic instead of offloading it (`INF-ANA-003`). See below. |
 | `run_id_var` | `<dbt_var_name>` (matching `[A-Za-z_][A-Za-z0-9_]*`) | Opt-in dbt var name carrying a numeric run id for `$PMWorkflowRunId` (`INF-GEN-006`). When omitted, `$PMWorkflowRunId` stays `'{{ invocation_id }}'` and numeric uses fail closed. |
 | `command_overrides` | `{"<FOLDER>/<workflow>/<task instance>": <shell command>}` | The reviewed replacement for a PowerCenter Command task (`INF-DAG-007`). Without an entry, the DAG task fails closed. |
 
@@ -88,6 +89,26 @@ Before you record an order:
 
 A mapping with a `row_order` entry is always converted by the deterministic engine, never by the LLM engine.
 
+### Fixed-Width Sources (`fixed_width_sources`)
+
+A mapping that reads a fixed-width file is offloaded as a whole (`OFFLOAD_ETL`), even when only its source is a file.
+List the source here to split it:
+
+- `convert --target-dialect oracle` writes `landing/<source system>__<file>.sql`, an Oracle external table that holds every field as text at the position given in the export.
+  A person runs it once in SQL*Plus, which asks for the directory object and the file name.
+- The first step of the dbt model decodes the fields like the PowerCenter file reader: the null character, trailing blanks, implied decimals, and separate or overpunched signs.
+- The rest of the mapping converts as usual and can still be blocked for other reasons.
+
+Check these points before you list a source:
+
+- A number that does not match its picture becomes `NULL`, with a warning (`INF-GEN-025`). Files with several record types need this, because the same bytes hold other data in the other record types.
+- An external table reads the file at query time. The file must be complete before the dbt run starts and must not change during it.
+- When the legacy session read a list of files from a command, the DDL quotes that command. The table then needs the same files in the same order.
+- The name of the schema is the source's DBDNAME. Set `schema_mappings` to land all files in one schema.
+
+`propose` and `convert` stop with the reason when a listed source has `OCCURS`, packed or binary fields, an unknown code page, or is read together with another source.
+A mapping that also writes a fixed-width file stays offloaded.
+
 ## Example
 
 ```yaml
@@ -101,6 +122,8 @@ session_variants:
   "HR/m_employees_load": s_m_employees_load_daily
 row_order:
   "HR/m_employees_load/agg_latest_salary": ["EFFECTIVE_DT", "SALARY_ID"]
+fixed_width_sources:
+  - HR/EMPLOYEE_EXTRACT
 run_id_var: workflow_run_id
 command_overrides:
   "HR/wf_employees_load/cmd_archive_files": "/opt/airflow/scripts/archive_hr_files.sh"

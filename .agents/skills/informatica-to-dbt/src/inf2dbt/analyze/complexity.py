@@ -8,6 +8,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 
+from inf2dbt.analyze.fixed_width import LAYOUT_ATTR, is_fixed_width_node, source_key
 from inf2dbt.analyze.graph import MappingGraph, detect_stateful_local_variables
 from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup
 from inf2dbt.models.diagnostics import ConversionDiagnostic
@@ -87,6 +88,7 @@ _BOILERPLATE_ATTR_KEYS = {
     "Output is deterministic",
     "Output is repeatable",
     "Is Partitionable",
+    LAYOUT_ATTR,
 }
 
 
@@ -163,18 +165,6 @@ def _has_sql_override(node: NodeIR) -> bool:
     return False
 
 
-def _is_fixed_width_node(node: NodeIR) -> bool:
-    if node.node_type not in ("Source Definition", "Target Definition"):
-        return False
-    db_type = node.attributes.get("database_type", "").strip().upper()
-    if db_type == "VSAM":
-        return True
-    delimited = node.attributes.get("flatfile_delimited", "").strip().upper()
-    if delimited == "NO":
-        return True
-    return False
-
-
 def assess_mapping(
     mapping: MappingIR,
     *,
@@ -222,12 +212,12 @@ def assess_mapping(
         ntype = node.node_type
         if ntype == "Source Definition":
             source_count += 1
-            if _is_fixed_width_node(node):
+            if is_fixed_width_node(node):
                 has_fixed_width = True
             continue
         if ntype == "Target Definition":
             target_count += 1
-            if _is_fixed_width_node(node):
+            if is_fixed_width_node(node):
                 has_fixed_width = True
             continue
 
@@ -432,6 +422,20 @@ def assess_mapping(
         all_triggers.append("ZERO_RUNS_12M")
     elif offload_triggers:
         route = "OFFLOAD_ETL"
+        keys = [
+            source_key(mapping, n)
+            for n in mapping.nodes
+            if n.node_type == "Source Definition" and is_fixed_width_node(n)
+        ]
+        only_sources = offload_triggers == ["FIXED_WIDTH_FLAT_FILE"] and not any(
+            n.node_type == "Target Definition" and is_fixed_width_node(n) for n in mapping.nodes
+        )
+        split_hint = (
+            f" Only the source is fixed-width: list {', '.join(sorted(set(keys)))} in "
+            "overrides.yml fixed_width_sources to keep the logic in dbt."
+            if keys and only_sources
+            else ""
+        )
         all_triggers.extend(offload_triggers)
         diagnostics.append(
             ConversionDiagnostic.from_code(
@@ -440,6 +444,7 @@ def assess_mapping(
                 message=(
                     f"Mapping '{mapping.mapping_name}' routed to OFFLOAD_ETL "
                     f"due to {', '.join(offload_triggers)}."
+                    f"{split_hint}"
                 ),
             )
         )

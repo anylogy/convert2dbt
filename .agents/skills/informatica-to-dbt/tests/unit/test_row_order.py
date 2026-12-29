@@ -251,6 +251,16 @@ def test_aggregator_mixing_an_aggregate_and_a_plain_port_stays_blocked() -> None
     assert _convert(m, ["ID"])[0].status != "CONVERTED"
 
 
+def test_comment_at_the_end_of_a_variable_does_not_block_it() -> None:
+    m = _expr(
+        _var("v_A", "IIF(K = 'a--b', 1, 2) -- 1 or 2, see 'spec'", "decimal"),
+        _out("O", "v_A + 1 // plus one"),
+    )
+    res, sql = _convert(m, None)
+    assert res.status == "CONVERTED", [d.message for d in res.diagnostics]
+    assert _column(_run(sql)) == [3, 3, 3, 3, 3]
+
+
 def test_override_keys_and_ports_are_checked() -> None:
     m = _expr(_out("O", "ID"))
     ok = OverridesConfig(row_order={KEY: ["ID", "K desc"]})

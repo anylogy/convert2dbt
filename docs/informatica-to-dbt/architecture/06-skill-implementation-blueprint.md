@@ -29,6 +29,7 @@ informatica-to-dbt/
 │       │   └── normalizer.py            # Shortcut resolution, mapplet classification/inlining, session override merging
 │       ├── analyze/
 │       │   ├── graph.py                 # Topological sort, port lineage graph, fan-out & stateful-var detection
+│       │   ├── fixed_width.py           # Split fixed-width sources: Oracle external table + field decoding
 │       │   ├── complexity.py            # LOW/MEDIUM/HIGH/VERY HIGH scorer + OFFLOAD_ETL / SKIP_DORMANT router
 │       │   └── token_budget.py          # IR pruner + literal redaction (core/redaction.py) + token counter + subgraph chunker
 │       ├── propose/

@@ -117,6 +117,7 @@ _NON_VAR_METADATA_ATTR_KEYS: frozenset[str] = frozenset(
         "owner name",
         "lookup table name",
         "source filename",
+        "flatfile_reader_command",
         "output filename",
         "lookup source filename",
         "lookup source file directory",

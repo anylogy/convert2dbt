@@ -9,6 +9,7 @@ All generated target models obey the Strict Schema-Freeze Rule defined in [01-en
 Before proposing dbt models for a workflow, classify every `<SOURCE>` and non-SQL task:
 - **Heterogeneous relational sources (Oracle, Teradata, PostgreSQL, SQL Server, DB2):** Land raw tables into bronze schemas via self-hosted **Airbyte**, Python-native **dlt**, or log-based CDC, then register them in dbt `_sources.yml`.
 - **Fixed-width flat files, binary CDR mediation, XML/Application Source Qualifiers, and procedural middleware:** Emit an `OFFLOAD_ETL` manifest targeting **Apache Hop** or Spark ingestion jobs rather than forcing positional parsing into SQL.
+  When only the source is fixed-width, a reviewer can list it in `overrides.yml` `fixed_width_sources`. `analyze/fixed_width.py` then lets an Oracle external table do the positional read and dbt keep the logic.
 
 ## Automated dbt Model Hierarchy Suggester (`propose`)
 

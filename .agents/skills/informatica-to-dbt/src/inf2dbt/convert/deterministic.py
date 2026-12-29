@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
+from inf2dbt.analyze.fixed_width import LayoutError, external_table_ddl, landed_sources
 from inf2dbt.analyze.graph import MappingGraph, detect_stateful_local_variables
 from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup, render_seed_csv_header
 from inf2dbt.convert.cosmos_emitter import hop_pipeline_name
@@ -70,6 +71,7 @@ from inf2dbt.convert.row_state import (
     RowStateError,
     is_string_port,
     plan_row_state,
+    strip_comments,
 )
 from inf2dbt.convert.typeflow import (
     MappingTypeFlow,
@@ -1442,7 +1444,12 @@ def _replace_identifiers_outside_strings(
     expr: str,
     replacements: dict[str, str],
 ) -> str:
-    """Replace whole-word identifiers outside single-quoted string literals."""
+    """Replace whole-word identifiers outside single-quoted string literals.
+
+    Comments are dropped: the result is often put inside parentheses on one line, where a
+    trailing ``--`` comment would swallow the closing parenthesis.
+    """
+    expr = strip_comments(expr)
     if not replacements:
         return expr
     lower_map = {k.lower(): v for k, v in replacements.items()}
@@ -7528,7 +7535,20 @@ class DeterministicConversionEngine:
         *,
         loaded_mapplets: Sequence[MappletIR] = (),
     ) -> ConversionResult:
-        diagnostics: list[ConversionDiagnostic] = []
+        diagnostics: list[ConversionDiagnostic] = [
+            ConversionDiagnostic.from_code(
+                "INF-GEN-025",
+                source_artifact=mapping_ir.artifact_id,
+                node_name=src.instance_name,
+                message=(
+                    f"Fixed-width source '{src.transformation_name}' is read as a relation with "
+                    "every field as text. Create it from the file in landing/ (Oracle), or load "
+                    "it yourself on another target. A number that does not match its picture "
+                    "becomes NULL."
+                ),
+            )
+            for src in landed_sources(mapping_ir)
+        ]
         emitted: list[EmittedFile] = []
         dialect = normalize_dialect(target_dialect)
         nodes_by_inst = {n.instance_name: n for n in mapping_ir.nodes}
@@ -8553,6 +8573,46 @@ def emit_project_scaffolding(
                 file_kind="sources_yml",
             )
         )
+
+    if dialect == "oracle":
+        landing: dict[Path, str] = {}
+        for m in ordered_mappings:
+            for n in landed_sources(m):
+                table = resolve_source_override(m, n).effective_table
+                declared = [
+                    (sys_name, slug)
+                    for sys_name, tables_map in sources_by_sys.items()
+                    for slug, entry in tables_map.items()
+                    if entry["identifier"].lower() == table.lower()
+                ]
+                if not declared:
+                    continue
+                if len(declared) > 1:
+                    raise ValueError(f"Fixed-width source {table} is declared in two schemas")
+                src_sys, tbl_slug = declared[0]
+                ddl_path = Path("landing") / f"{src_sys}__{tbl_slug}.sql"
+                try:
+                    ddl = external_table_ddl(
+                        m,
+                        n,
+                        schema=schema_by_sys.get(src_sys, src_sys),
+                        table=table,
+                        column_ref=lambda name: _source_col_ref(name, "oracle"),
+                    )
+                except LayoutError as exc:
+                    raise ValueError(f"Cannot write {ddl_path}: {exc}") from exc
+                if landing.setdefault(ddl_path, ddl) != ddl:
+                    raise ValueError(f"Two sources need a different {ddl_path}")
+        emitted += [
+            EmittedFile(
+                relative_path=path,
+                content=attach_provenance_header(
+                    path, ddl, folder=primary_folder, workflow=primary_wf
+                ),
+                file_kind="landing_ddl",
+            )
+            for path, ddl in sorted(landing.items())
+        ]
 
     offloaded_mappings = {
         (spec.folder_name or prop.folder_name, spec.mapping_name)
