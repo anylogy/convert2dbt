@@ -92,7 +92,7 @@ Tolerances are bounded at load: `abs_tol` and `pct_tol` must be finite and not n
 
 ## Cutover Sign-Off Gate Criteria
 
-An ODI mapping or single-mapping package is eligible for production cutover and ODI retirement only when:
+An ODI mapping is eligible for production cutover and ODI retirement only when:
 
 1. **Zero Open Errors:** No unresolved `ERROR`-severity `ODI-*` diagnostics in `.odi2dbt/state.db`.
 2. **4-Tier Parity Pass:** `schema`, `count`, `row`, and `data` all report `verdict = "PASS"` across `>= 3` distinct consecutive production dual-run cycles (each recorded with `--cycle-id` or a partition window) (including at least one month-end / incremental boundary cycle for `IKM` incremental and SCD2 snapshot models).

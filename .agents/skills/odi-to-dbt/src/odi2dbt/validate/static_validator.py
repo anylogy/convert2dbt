@@ -35,6 +35,7 @@ from odi2dbt.propose.hierarchy_planner import _override, slugify
 from odi2dbt.validate.dag_gate import (
     MappingUnit,
     check_dag_guards,
+    check_package_dags,
     collect_dag_paths,
     inspect_dags,
     provenance_unit,
@@ -488,6 +489,7 @@ def validate_dbt_project_static(
             blocked_units.setdefault(unit, []).append(rel_posix)
 
     report.diagnostics.extend(check_dag_guards(dags, blocked_units))
+    report.diagnostics.extend(check_package_dags(dags))
 
     projections: dict[str, list[str]] = {}
     node_paths: dict[str, Path] = {}

@@ -1330,6 +1330,110 @@ def _resolve_km(
     )
 
 
+def _mapping_folder(
+    row: dict[str, str],
+    folders_by_id: dict[str, dict[str, str]],
+    projects_by_id: dict[str, dict[str, str]],
+) -> str | None:
+    """Folder name of a mapping row, else its project code or name (as in ``MappingIR``)."""
+    folder_row = folders_by_id.get(row.get("IFolder", ""))
+    if folder_row and folder_row.get("FolderName"):
+        return folder_row["FolderName"]
+    proj_id = row.get("IProject") or (folder_row.get("IProject") if folder_row else None)
+    proj_row = projects_by_id.get(proj_id or "")
+    return (proj_row.get("ProjectCode") or proj_row.get("ProjectName")) if proj_row else None
+
+
+def _build_package_ir(
+    doc: OdiRawDocument,
+    pkg: dict[str, str],
+    raw_steps: list[dict[str, str]],
+    mapping_rows: dict[str, dict[str, str]],
+    folders_by_id: dict[str, dict[str, str]],
+    projects_by_id: dict[str, dict[str, str]],
+) -> PackageIR:
+    """Build the PackageIR of one SnpPackage from its SnpStep rows."""
+    pkg_folder_row = folders_by_id.get(pkg.get("IFolder", ""))
+    pkg_folder = pkg_folder_row.get("FolderName") if pkg_folder_row else None
+    multi = sum((s.get("StepType") or "").upper() == "M" for s in raw_steps) > 1
+
+    steps: list[PackageStepIR] = []
+    map_name = ""
+    map_row: dict[str, str] | None = None
+    first_folder: str | None = None
+    for st in sorted(raw_steps, key=lambda s: _int_or_none(s.get("Nno")) or 0):
+        st_code = (st.get("StepType") or "").upper()
+        st_kind = _STEP_TYPE_MAP.get(st_code, "OTHER")
+        sname = st.get("StepName") or f"step_{st.get('IStep', '')}"
+        step_map_name: str | None = None
+        step_folder: str | None = None
+        if st_kind == "MAPPING":
+            map_row = mapping_rows.get(st.get("IMapping") or "")
+            if map_row is not None:
+                step_folder = _mapping_folder(map_row, folders_by_id, projects_by_id)
+                first_folder = first_folder or step_folder
+            map_name = step_map_name = (map_row.get("Name") if map_row else None) or sname
+        steps.append(
+            PackageStepIR(
+                step_id=st.get("IStep") or sname,
+                name=sname,
+                step_type=st_kind,
+                mapping_name=step_map_name,
+                mapping_folder_name=(step_folder or "DEFAULT") if multi and step_map_name else None,
+                deployment_spec=st.get("IDeploySpec"),
+                ok_next_step=st.get("OkNextStep"),
+                ko_next_step=st.get("KoNextStep"),
+                properties={"StepType": st_code} if st_code else {},
+            )
+        )
+
+    return PackageIR(
+        source_file=str(doc.source_file),
+        source_sha256=doc.sha256,
+        folder_name=pkg_folder if pkg_folder is not None else first_folder,
+        package_name=pkg.get("PackName") or f"package_{pkg.get('IPackage')}",
+        global_id=pkg.get("GlobalId"),
+        mapping_name="" if multi else map_name,
+        mapping_folder_name=(
+            (first_folder or "DEFAULT") if map_row is not None and not multi else None
+        ),
+        multi_mapping=multi,
+        steps=steps,
+        aux_steps=[s for s in steps if s.step_type != "MAPPING"],
+    )
+
+
+def _package_diagnostics(pkg: PackageIR) -> list[ConversionDiagnostic]:
+    """Tell the reviewer how the package is split, and which steps are not mappings."""
+    out: list[ConversionDiagnostic] = []
+    if pkg.multi_mapping:
+        names = [s.mapping_name or s.name for s in pkg.steps if s.step_type == "MAPPING"]
+        out.append(
+            ConversionDiagnostic.from_code(
+                "ODI-ING-020",
+                source_artifact=pkg.artifact_id,
+                message=(
+                    f"Package '{pkg.package_name}' runs {len(names)} mapping steps "
+                    f"({', '.join(names)}). Each mapping gets its own proposal and DAG; a package "
+                    "DAG starts them in the step order of the package."
+                ),
+            )
+        )
+    if pkg.aux_steps:
+        kind = "Package" if pkg.multi_mapping else "Single-mapping package"
+        out.append(
+            ConversionDiagnostic.from_code(
+                "ODI-ANA-004",
+                source_artifact=pkg.artifact_id,
+                message=(
+                    f"{kind} '{pkg.package_name}' includes {len(pkg.aux_steps)} auxiliary "
+                    f"step(s) ({', '.join(s.name for s in pkg.aux_steps)})."
+                ),
+            )
+        )
+    return out
+
+
 def normalize_document(
     doc: OdiRawDocument,
     *,
@@ -1337,23 +1441,26 @@ def normalize_document(
     exec_log: OdiExecutionLogIndex | None = None,
     var_defaults: dict[str, str] | None = None,
     enforce_package_guard: bool = True,
-) -> tuple[list[MappingIR], list[MappingIR], PackageIR | None, list[ConversionDiagnostic], bool]:
+) -> tuple[list[MappingIR], list[MappingIR], list[PackageIR], list[ConversionDiagnostic], bool]:
     """Validate and normalize a single OdiRawDocument.
 
-    Returns (mappings, reusable_mappings, package_ir, diagnostics, accepted).
+    Returns (mappings, reusable_mappings, packages, diagnostics, accepted). A package that the
+    guard rejects is left out together with the mappings it runs.
     Each MappingIR also carries its own diagnostics (and the document-level ones) in
     MappingIR.ingest_diagnostics.
     """
     diags = list(doc.diagnostics)
+    rejected_packages: set[str] = set()
 
     if enforce_package_guard:
         guard = validate_odi_document(doc)
         diags.extend(guard.diagnostics)
         if not guard.accepted:
-            return [], [], None, diags, False
+            return [], [], [], diags, False
+        rejected_packages = guard.rejected_package_ids
 
     raw_packages = doc.get_objects("SnpPackage")
-    raw_steps = doc.get_objects("SnpStep")
+    steps_by_package = doc.group_by("SnpStep", "IPackage")
     raw_mappings = list(doc.get_objects("SnpMapping"))
     existing_map_ids = {m.get("IMapping") for m in raw_mappings if m.get("IMapping")}
     for rm_row in doc.get_objects("SnpReuMap"):
@@ -1372,94 +1479,41 @@ def normalize_document(
     folders_by_id = doc.index_by("SnpFolder", "IFolder")
     projects_by_id = doc.index_by("SnpProject", "IProject")
 
-    pkg_ir: PackageIR | None = None
-    pkg_name: str | None = None
+    packages: list[PackageIR] = []
     step_spec_by_mapping: dict[str, str | None] = {}
+    package_by_mapping: dict[str, str] = {}
     pkg_diags: list[ConversionDiagnostic] = []
+    pkg_diags_by_mapping: dict[str, list[ConversionDiagnostic]] = {}
+    left_out: set[str] = set()
+    mapping_rows = {m["IMapping"]: m for m in raw_mappings if m.get("IMapping")}
 
-    if len(raw_packages) == 1:
-        pkg = raw_packages[0]
-        pkg_id = pkg.get("IPackage")
-        pkg_name = pkg.get("PackName") or f"package_{pkg_id}"
-        pkg_folder_row = folders_by_id.get(pkg.get("IFolder", ""))
-        pkg_folder = pkg_folder_row.get("FolderName") if pkg_folder_row else None
-
-        step_irs: list[PackageStepIR] = []
-        aux_steps: list[PackageStepIR] = []
-        target_map_name = ""
-        target_map_row: dict[str, str] | None = None
-        for st in sorted(
-            [s for s in raw_steps if s.get("IPackage") == pkg_id],
-            key=lambda s: _int_or_none(s.get("Nno")) or 0,
-        ):
-            st_code = (st.get("StepType") or "").upper()
-            st_kind = _STEP_TYPE_MAP.get(st_code, "OTHER")
-            sname = st.get("StepName") or f"step_{st.get('IStep', '')}"
-            m_ref_name: str | None = None
-            if st_kind == "MAPPING":
-                m_row = next(
-                    (m for m in raw_mappings if m.get("IMapping") == st.get("IMapping")), None
-                )
-                target_map_row = m_row
-                m_ref_name = (m_row.get("Name") if m_row else None) or sname
-                target_map_name = m_ref_name
-                if st.get("IMapping"):
-                    step_spec_by_mapping[st["IMapping"]] = st.get("IDeploySpec")
-            step_ir = PackageStepIR(
-                step_id=st.get("IStep") or sname,
-                name=sname,
-                step_type=st_kind,
-                mapping_name=m_ref_name,
-                deployment_spec=st.get("IDeploySpec"),
-                ok_next_step=st.get("OkNextStep"),
-                ko_next_step=st.get("KoNextStep"),
-                properties={"StepType": st_code} if st_code else {},
-            )
-            step_irs.append(step_ir)
-            if st_kind != "MAPPING":
-                aux_steps.append(step_ir)
-
-        target_map_folder: str | None = None
-        if target_map_row is not None:
-            m_folder_row = folders_by_id.get(target_map_row.get("IFolder", ""))
-            target_map_folder = m_folder_row.get("FolderName") if m_folder_row else None
-            if not target_map_folder:
-                m_proj_id = target_map_row.get("IProject") or (
-                    m_folder_row.get("IProject") if m_folder_row else None
-                )
-                m_proj_row = projects_by_id.get(m_proj_id or "")
-                if m_proj_row:
-                    target_map_folder = (
-                        m_proj_row.get("ProjectCode") or m_proj_row.get("ProjectName")
-                    )
-        if pkg_folder is None:
-            pkg_folder = target_map_folder
-
-        pkg_ir = PackageIR(
-            source_file=str(doc.source_file),
-            source_sha256=doc.sha256,
-            folder_name=pkg_folder,
-            package_name=pkg_name,
-            global_id=pkg.get("GlobalId"),
-            mapping_name=target_map_name,
-            mapping_folder_name=target_map_folder or ("DEFAULT" if target_map_row is not None else None),
-            steps=step_irs,
-            aux_steps=aux_steps,
-        )
-        if aux_steps:
-            pkg_diags.append(
-                ConversionDiagnostic.from_code(
-                    "ODI-ANA-004",
-                    source_artifact=pkg_ir.artifact_id,
-                    message=(
-                        f"Single-mapping package '{pkg_name}' includes {len(aux_steps)} auxiliary "
-                        f"step(s) ({', '.join(s.name for s in aux_steps)})."
-                    ),
-                )
-            )
+    for pkg in raw_packages:
+        pkg_id = pkg.get("IPackage") or ""
+        raw_steps = steps_by_package.get(pkg_id, [])
+        run_ids = [
+            s["IMapping"]
+            for s in raw_steps
+            if (s.get("StepType") or "").upper() == "M" and s.get("IMapping")
+        ]
+        if pkg_id in rejected_packages:
+            left_out.update(run_ids)
+            continue
+        pkg_ir = _build_package_ir(doc, pkg, raw_steps, mapping_rows, folders_by_id, projects_by_id)
+        packages.append(pkg_ir)
+        own_diags = _package_diagnostics(pkg_ir)
+        pkg_diags.extend(own_diags)
+        for m_id in run_ids:
+            package_by_mapping[m_id] = pkg_ir.package_name
+            pkg_diags_by_mapping[m_id] = own_diags
+        for st in raw_steps:
+            if st.get("IMapping") in run_ids:
+                step_spec_by_mapping[st["IMapping"]] = st.get("IDeploySpec")
+    raw_mappings = [m for m in raw_mappings if m.get("IMapping") not in left_out]
     diags.extend(pkg_diags)
 
-    mapping_results: list[tuple[MappingIR, list[ConversionDiagnostic]]] = []
+    mapping_results: list[
+        tuple[MappingIR, list[ConversionDiagnostic], list[ConversionDiagnostic]]
+    ] = []
     for raw_m in raw_mappings:
         if "IMapping" not in raw_m:
             diags.append(
@@ -1471,11 +1525,10 @@ def normalize_document(
             )
             continue
         is_reusable = (raw_m.get("IsReusable") or "N").upper() == "Y"
-        in_package = raw_m["IMapping"] in step_spec_by_mapping
         m_ir, m_diags = _extract_mapping_ir(
             doc,
             raw_m,
-            package_name=pkg_name if (in_package and not is_reusable) else None,
+            package_name=package_by_mapping.get(raw_m["IMapping"]) if not is_reusable else None,
             step_deploy_spec_id=step_spec_by_mapping.get(raw_m["IMapping"])
             if not is_reusable
             else None,
@@ -1489,7 +1542,10 @@ def normalize_document(
             m_ir, log_diag = exec_log.apply_to_mapping(m_ir)
             if log_diag is not None:
                 m_diags.append(log_diag)
-        mapping_results.append((m_ir, m_diags))
+        own_pkg_diags = (
+            pkg_diags if is_reusable else pkg_diags_by_mapping.get(raw_m["IMapping"], [])
+        )
+        mapping_results.append((m_ir, own_pkg_diags, m_diags))
 
     dup_diags = doc.duplicate_key_diagnostics()
     doc_level = list(doc.diagnostics) + dup_diags
@@ -1497,15 +1553,15 @@ def normalize_document(
 
     mappings: list[MappingIR] = []
     reusable_mappings: list[MappingIR] = []
-    for m_ir, m_diags in mapping_results:
+    for m_ir, own_pkg_diags, m_diags in mapping_results:
         diags.extend(m_diags)
-        m_ir = m_ir.model_copy(update={"ingest_diagnostics": doc_level + pkg_diags + m_diags})
+        m_ir = m_ir.model_copy(update={"ingest_diagnostics": doc_level + own_pkg_diags + m_diags})
         if m_ir.is_reusable:
             reusable_mappings.append(m_ir)
         else:
             mappings.append(m_ir)
 
-    return mappings, reusable_mappings, pkg_ir, diags, True
+    return mappings, reusable_mappings, packages, diags, True
 
 
 def _file_rejected(path: Path, exc: BaseException) -> ConversionDiagnostic:
@@ -1519,9 +1575,9 @@ def _file_rejected(path: Path, exc: BaseException) -> ConversionDiagnostic:
     )
 
 
-def _reusable_semantic_key(rm: MappingIR) -> dict[str, Any]:
-    """Canonical structural projection used to deduplicate identical bundled reusable mappings."""
-    data = rm.model_dump(
+def _mapping_semantic_key(mapping: MappingIR) -> dict[str, Any]:
+    """Canonical structural projection used to deduplicate identical copies of a mapping."""
+    data = mapping.model_dump(
         mode="json",
         exclude={
             "source_file",
@@ -1541,26 +1597,35 @@ def _reusable_semantic_key(rm: MappingIR) -> dict[str, Any]:
     return data
 
 
-def _deduplicate_identical_reusables(corpus: NormalizedCorpus) -> None:
-    """Collapse structurally identical copies of a reusable mapping bundled across SmartExports.
+def _package_semantic_key(pkg: PackageIR) -> dict[str, Any]:
+    return pkg.model_dump(mode="json", exclude={"source_file", "source_sha256"})
 
-    If two XML exports bundle the exact same reusable mapping definition (same artifact_id and
-    identical components/connections/variables), keep one copy cleanly without emitting
-    ODI-ING-015. Conflicting definitions stay duplicated so _flag_duplicate_artifacts fails closed.
+
+def _without_identical_copies(items: list[Any], semantic_key: Any) -> list[Any]:
+    kept: list[Any] = []
+    seen: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        copies = seen.setdefault(item.artifact_id.upper(), [])
+        key = semantic_key(item)
+        if key not in copies:
+            copies.append(key)
+            kept.append(item)
+    return kept
+
+
+def _deduplicate_identical_copies(corpus: NormalizedCorpus) -> None:
+    """Collapse identical copies of one object that several exports hold.
+
+    SmartExports overlap: a reusable mapping comes with each caller, and a package can be
+    exported whole and again mapping by mapping. When the copies have the same artifact id and
+    the same content, keep one without ODI-ING-015. Copies that differ in anything (also in the
+    package that runs the mapping) stay duplicated, so _flag_duplicate_artifacts fails closed.
     """
-    if len(corpus.reusable_mappings) < 2:
-        return
-    kept: list[MappingIR] = []
-    seen_by_key: dict[str, list[dict[str, Any]]] = {}
-    for rm in corpus.reusable_mappings:
-        aid_key = rm.artifact_id.upper()
-        sem = _reusable_semantic_key(rm)
-        existing = seen_by_key.get(aid_key, [])
-        if any(prev == sem for prev in existing):
-            continue
-        seen_by_key.setdefault(aid_key, []).append(sem)
-        kept.append(rm)
-    corpus.reusable_mappings = kept
+    corpus.mappings = _without_identical_copies(corpus.mappings, _mapping_semantic_key)
+    corpus.reusable_mappings = _without_identical_copies(
+        corpus.reusable_mappings, _mapping_semantic_key
+    )
+    corpus.packages = _without_identical_copies(corpus.packages, _package_semantic_key)
 
 
 def _flag_duplicate_artifacts(corpus: NormalizedCorpus) -> None:
@@ -1583,7 +1648,10 @@ def _flag_duplicate_artifacts(corpus: NormalizedCorpus) -> None:
         diag = ConversionDiagnostic.from_code(
             "ODI-ING-015",
             source_artifact=key.removeprefix("PACKAGE:"),
-            message=f"Artifact id '{key.removeprefix('PACKAGE:')}' is produced {len(members)} times ({files}).",
+            message=(
+                f"Artifact id '{key.removeprefix('PACKAGE:')}' is produced {len(members)} times with "
+                f"different content ({files})."
+            ),
         )
         corpus.diagnostics.append(diag)
         for kind, i, _ in members:
@@ -1637,7 +1705,7 @@ def ingest_odi_corpus(
         corpus.files_parsed += 1
         try:
             doc = load_odi_xml(xml_path, max_bytes=max_xml_bytes)
-            maps, reusables, pkg, diags, accepted = normalize_document(
+            maps, reusables, packages, diags, accepted = normalize_document(
                 doc,
                 var_store=var_store,
                 exec_log=exec_log,
@@ -1654,10 +1722,9 @@ def ingest_odi_corpus(
             continue
         corpus.mappings.extend(maps)
         corpus.reusable_mappings.extend(reusables)
-        if pkg is not None:
-            corpus.packages.append(pkg)
+        corpus.packages.extend(packages)
 
-    _deduplicate_identical_reusables(corpus)
+    _deduplicate_identical_copies(corpus)
     _flag_duplicate_artifacts(corpus)
     return corpus
 

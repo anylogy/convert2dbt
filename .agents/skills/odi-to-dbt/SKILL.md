@@ -71,9 +71,10 @@ These rules exist because a migration that is silently wrong is worse than one t
   Export text with Jinja delimiters (`{{`, `{%`, `{#`) is written so that dbt prints it literally, and the mapping is blocked with `ODI-SEC-008`.
   `validate` renders Jinja only in a sandbox, and only for files that passed the Jinja allowlist.
   Never remove the escaping or hand-edit the text to make a mapping pass.
-- **One package, one mapping.**
-  ODI packages must hold exactly one mapping (`ODI-ING-005`).
-  If ingest rejects a package, stop and ask the user to export each mapping or single-mapping package separately.
+- **Let the CLI split packages.**
+  A package may run several mappings: `ingest` splits it, and the generated package DAG keeps the step order.
+  Never split or edit the XML yourself.
+  When `ingest` rejects a package (`ODI-ING-005`, `ODI-ING-016`), it leaves out the mappings of that package and keeps the rest of the export: show the user the reason and stop work on that package.
 
 ## Workflow
 
@@ -101,6 +102,8 @@ odi2dbt assess --ir-dir .odi2dbt/ir --state-db .odi2dbt/state.db --format toon
 Summarize for the user: active vs `DORMANT` mappings, complexity tiers, and routes (`DETERMINISTIC`, `HYBRID_LLM`, `OFFLOAD_ETL`, `SKIP_DORMANT`).
 Without `--exec-logs` every mapping is `UNKNOWN`, not active: say so, and ask for the `SNP_SESSION` export if the user wants a dormant audit.
 Skip dormant mappings only after the user agrees.
+`ODI-ASM-013` means that a mapping reads a table which an earlier step of its package loads.
+Its dbt models read that table as a source, in the schema that ODI loads: tell the user, who must make dbt build the earlier models in that schema or point the source at the dbt schema.
 
 ### 3. Propose, then wait for approval
 
@@ -113,7 +116,8 @@ odi2dbt propose --ir-dir .odi2dbt/ir [--mapping <name> | --package <name>] \
 
 `--target-dialect` is required explicitly on `propose`, `convert`, and `validate` (no silent default). It accepts `oracle` and `duckdb` (DuckDB is for local test runs).
 Take the mapping or package name from the ingest or assess output; with neither flag, propose plans every mapping.
-Each proposal is written to `.odi2dbt/proposals/<folder>__<package_or_mapping>__<hash>.yml` (using the package name for single-mapping packages and the mapping name for standalone mappings, with an 8-hex raw-input hash suffix to prevent name collisions).
+Each proposal is written to `.odi2dbt/proposals/<folder>__<package_or_mapping>__<hash>.yml` (using the package name when the package runs one mapping and the mapping name otherwise, with an 8-hex raw-input hash suffix to prevent name collisions).
+A package with several mappings gets one proposal for each mapping, and each one lists the `Package Order`; show the user all of them, because the package DAG needs every mapping approved.
 The Markdown output is the review document: show it to the user, including the keys, selectors and every review blocker.
 A blocker means the planner could not tell the load strategy from the Knowledge Module options.
 When the planner cannot derive it at all, the mart shows `materialization: unresolved` and the Markdown lists it under `Open Decisions`; there is no default.
@@ -158,6 +162,9 @@ Pass the proposal directory instead of one file to convert every approved propos
 Before the final reconcile and sign-off, run `convert --no-reuse-results` once, so that no file comes from a stored result.
 Exit code 0 means every requested mapping is `CONVERTED` with zero `ERROR` diagnostics, zero rejected proposals, and zero skipped human-edited files.
 Exit code 1 means `result: FAILED` (an `ERROR` diagnostic, an unapproved/modified proposal, seal mismatch, or `--target-dialect` mismatch refusal `ODI-GEN-010`, a `PARTIAL`/`FAILED` mapping, or a skipped hand-edited file); uncaught errors exit 1 and argparse usage errors exit 2.
+For a package with several mappings, each mapping gets its own DAG, and `dag_package_<package>.py` starts those DAGs in step order.
+`convert` writes the package DAG only when every mapping of the package has a DAG; until then it reports `ODI-DAG-004`, which names the missing mappings.
+Tell the user that the external scheduler must start only the package DAG, and that the mapping DAGs must be unpaused.
 Shared files (`sources.yml`, `models.yml`, vars, `selectors.yml`) are rebuilt from all approved proposals in the directory, so converting one mapping never drops another's entries.
 Files a person edited after generation are skipped and reported; overwrite them with `--force` only when the user says so.
 Run `odi2dbt verify-drift --dbt-dir <dbt project dir>` (with `--airflow-dags-dir` and `--ir-dir` when applicable) to audit hand-edited or stale generated files before re-running `convert`, reviewing PRs, or cutting over a wave.
@@ -233,7 +240,10 @@ Look up any other code in [references/diagnostic-codes.md](references/diagnostic
 
 | Code | What happened | Ask the user for |
 | :--- | :--- | :--- |
-| `ODI-ING-005` / `006` | Package with zero or several mappings, or an incomplete Plain Export | A SmartExport of each mapping or single-mapping package |
+| `ODI-ING-005` / `006` | Package without a mapping step, with a mapping that is missing from the export or that another package runs too, or an incomplete Plain Export | A SmartExport that holds the package and its mappings, or a changed package in ODI |
+| `ODI-ING-015` | Two exports hold different versions of the same object | Which export is the current one |
+| `ODI-ING-016` | Package with a procedure, tool or scenario step, a loop, or several entry steps | How to run that package outside this skill, or a changed package in ODI |
+| `ODI-ASM-013` | A mapping reads a table that an earlier step of its package loads | Whether dbt builds that table in the schema that ODI loads, or the source must point at the dbt schema |
 | `ODI-GEN-002` | AGGREGATE attribute that is neither grouped nor aggregated | Its aggregate expression (`aggregate_overrides`) |
 | `ODI-GEN-003` | SCD IKM; the snapshot history layout differs from ODI | The role of each column (`scd2_targets`) |
 | `ODI-GEN-004` | LOOKUP that may match several rows | A tie-breaker `ORDER BY` (`lookup_tiebreakers`) |

@@ -1,6 +1,6 @@
 # 02 - ODI 12c XML Parsing, Canonical IR, and Complexity Scoring
 
-This document defines encoding-safe ingestion of ODI 12c `<SunopsisExport>` XML files, relational flat-graph reconstruction, enforcement of the Single-Mapping Package invariant, Step 0 dead-code pruning via `SNP_SESSION` logs, the canonical IR schema, `SnpMapExprRef` lineage, and the complexity scoring rubric.
+This document defines encoding-safe ingestion of ODI 12c `<SunopsisExport>` XML files, relational flat-graph reconstruction, the package guard, Step 0 dead-code pruning via `SNP_SESSION` logs, the canonical IR schema, `SnpMapExprRef` lineage, and the complexity scoring rubric.
 
 ## ODI 12c `<SunopsisExport>` XML Anatomy
 
@@ -43,24 +43,32 @@ SunopsisExport
 4. **External Cross-Repository References (`SnpFKXRef`):**
    Built-in technologies (`SNP_TECHNO` -> `Oracle`, `File`, `Hive`), global KMs (`SNP_TRT`), and shared models may appear only in `SnpFKXRef` rows when not embedded in the export; the loader builds a `(RefObjFQType, RefKey)` lookup table so technology and KM names always resolve cleanly.
 
-## Ingestion, Single-Mapping Package Guard, and Step 0 Dead-Code Pruning
+## Ingestion, Package Guard, and Step 0 Dead-Code Pruning
 
-### Single-Mapping Package Guard (`ODI-ING-005`)
+### Package Guard (`ODI-ING-005`, `ODI-ING-016`)
 
-Every ingested XML file is evaluated against this strict contract before IR normalization:
+Every ingested XML file is evaluated against this contract before IR normalization:
 
 | Export Shape Detected | `SnpPackage` Count | Mapping Steps (`StepType='M'`) | Non-Reusable `SnpMapping` Count | Ingestion Outcome |
 | :--- | :--- | :--- | :--- | :--- |
 | Standalone Mapping (`odi_single_mapping_join.xml`) | `0` | `0` | `1` | **ACCEPT** -> `MappingIR` |
 | Standalone Reusable Mapping (`odi_reusable_mapping.xml`) | `0` | `0` | `0` (`1` reusable `IsReusable='Y'`) | **ACCEPT (Library)** -> `ReusableMappingIR` |
 | Single-Mapping Package (`odi_pkg_single_mapping.xml`) | `1` | `1` | `1` (+ any referenced reusable mappings) | **ACCEPT** -> `PackageIR` + `MappingIR` |
-| Zero-Mapping Package (only variables/procedures) | `1` | `0` | `0` | **REJECT (`ODI-ING-005`)** - Package contains 0 mappings. |
-| Multi-Mapping Package (`odi_adwc_sample.xml`) | `1` | `>= 2` | `>= 2` | **REJECT (`ODI-ING-005`)** - Package executes multiple mappings. |
-| Multi-Mapping Export with 1 Step (`odi_pkg_multi_mapping.xml`) | `1` | `1` | `>= 2` (unreferenced extra mappings) | **REJECT (`ODI-ING-005`)** - Package XML bundles >1 non-reusable mapping. |
-| Multi-Package Export (`odi_etl_offload_bdc.xml`) | `>= 2` | `>= 2` | `>= 2` | **REJECT (`ODI-ING-005`)** - Export contains multiple packages. |
+| Package Export with Extra Mappings (`odi_pkg_multi_mapping.xml`) | `1` | `1` | `>= 2` | **ACCEPT** -> `PackageIR` + `MappingIR`; a mapping that no package runs is standalone (`ODI-ASM-011`). |
+| Multi-Mapping Package (`odi_adwc_sample.xml`) | `1` | `>= 2` | `>= 2` | **ACCEPT, SPLIT (`ODI-ING-020`)** -> one `PackageIR` with `multi_mapping: true` + one `MappingIR` per mapping. |
+| Multi-Package Export (`odi_etl_offload_bdc.xml`) | `>= 2` | any | any | Each package is checked on its own; a rejected package leaves out the mappings it runs. |
+| Zero-Mapping Package (only variables/procedures) | `1` | `0` | `0` | **REJECT (`ODI-ING-005`)** |
 
-When `ODI-ING-005` triggers, `odi2dbt ingest` logs the exact offending package name(s), step count, and non-reusable mapping list in TOON diagnostics and skips/rejects that artifact without emitting partial models.
-An explicit `--allow-split-multi-mapping` flag is **not** enabled by default; users should export each single-mapping package or standalone mapping cleanly from ODI Studio.
+A package is rejected when its content or its order is not certain:
+
+- `ODI-ING-005`: it has no mapping step, a step names a mapping that is not in the export, a mapping is run by several packages, or a mapping runs in several steps with different deployment specs.
+- `ODI-ING-016`: it has a step that is not a mapping or a variable step (procedure, ODI tool, scenario), its flow has a loop or points to an unknown step, or it has several mapping steps and not exactly one entry step.
+
+The mappings of a rejected package are not converted on their own, because their order would be lost; the diagnostic names them.
+When every package of a file is rejected, the file is rejected.
+`ingest` exits 2 in both cases.
+
+Exports may overlap: identical copies of a mapping or package are kept once, and copies that differ stop `ingest` with `ODI-ING-015`.
 
 ### Step 0 Dead-Code Pruning (`SNP_SESSION` / `SNP_SESS_STEP` Logs)
 
@@ -80,11 +88,11 @@ After flat-table indexing and package validation, the normalizer resolves ODI-sp
 3. **Reusable Mapping Resolution (`REUSABLEMAPPING`):** Bind `INPUTSIGNATURE` / `OUTPUTSIGNATURE` ports of referenced `IsReusable='Y'` mappings into either inlined CTE subgraphs or dedicated ephemeral intermediate models (`int_<mapping>__<reusable>`).
 4. **Physical Deployment Spec & KM Attachment:** Resolve the default `SnpDeploymentSpec` (or the `IDeploySpec` specified on the package's `SnpStep`), attach `LKM`, `IKM`, `CKM`, and `JKM` names, `IntgType` (e.g., `SLOWLY_CHANGING_DIMENSION`), and non-default KM options (`TRUNCATE`, `FLOW_CONTROL`, `STATIC_CONTROL`, `JOURNALIZED_DATA_ONLY`, `UPDATE_KEY`) onto the target/source nodes.
 5. **Variable Binding (`#PROJECT.VAR` / `#GLOBAL.VAR`):** Load optional `--vars` (`.yml`/`.properties`/`.par`) bindings and `SnpVar` defaults; emit `ODI-ING-002` (`WARNING`) for any unbound ODI variable referenced in expressions or filters.
-6. **Non-Mapping Package Steps:** Capture variable steps (`StepType='V'`), procedure steps (`StepType='T'`), and ODI tool / OS steps (`StepType='O'`) in `PackageIR.aux_steps` so Stage 2 can propose dbt pre/post-hooks, Airflow vars, or `OFFLOAD_ETL` companion tasks (`ODI-ANA-004`).
+6. **Non-Mapping Package Steps:** Capture variable steps in `PackageIR.aux_steps`; they become Airflow tasks that fail until a person implements them (`ODI-ANA-004`).
 
 ## Canonical Intermediate Representation (IR) Schema
 
-Every ingested mapping and single-mapping package is serialized to `.odi2dbt/ir/` as deterministic Pydantic v2 JSON:
+Every ingested mapping and package is serialized to `.odi2dbt/ir/` as deterministic Pydantic v2 JSON:
 
 ```python
 class AttributeIR(BaseModel):
@@ -161,6 +169,7 @@ class PackageStepIR(BaseModel):
     name: str
     step_type: Literal["MAPPING", "VARIABLE", "PROCEDURE", "ODI_TOOL", "MODEL_CHECK", "OTHER"]
     mapping_name: str | None = None
+    mapping_folder_name: str | None = None
     deployment_spec: str | None = None
     ok_next_step: str | None = None
     ko_next_step: str | None = None
@@ -174,7 +183,9 @@ class PackageIR(BaseModel):
     folder_name: str | None = None
     package_name: str
     global_id: str | None = None
-    mapping_name: str  # Guaranteed unique by ODI-ING-005
+    mapping_name: str  # "" when multi_mapping is true
+    mapping_folder_name: str | None = None
+    multi_mapping: bool = False  # several mapping steps; each step names its mapping
     steps: list[PackageStepIR] = Field(default_factory=list)
     aux_steps: list[PackageStepIR] = Field(default_factory=list)
 ```
@@ -200,7 +211,7 @@ Every active `MappingIR` starts at `LOW` and escalates strictly according to str
 ### Escalate to `HIGH` if any condition holds
 - `13` to `25` components, OR `>= 4` `LOOKUP` components, OR nested `>= 3` `REUSABLEMAPPING` levels.
 - Uses `IKM` Slowly Changing Dimension (`SLOWLY_CHANGING_DIMENSION` -> `dbt snapshot`), `PIVOT` / `UNPIVOT`, `TABLE_FUNCTION`, or OLAP `DIMENSION` / `CUBE` components.
-- Contains ODI Substitution API calls (`<%=odiRef.get...()%>`), Oracle proprietary `CONNECT BY` / `MODEL` / `KEEP (DENSE_RANK ...)` expressions, or non-trivial custom SQL `SnpTrt` procedures in a single-mapping package.
+- Contains ODI Substitution API calls (`<%=odiRef.get...()%>`), Oracle proprietary `CONNECT BY` / `MODEL` / `KEEP (DENSE_RANK ...)` expressions, or non-trivial custom SQL `SnpTrt` procedures in a package.
 - Contains `LOOKUP` with non-deterministic multi-match settings (`ODI-GEN-004`).
 
 ### Escalate to `VERY HIGH` (or `OFFLOAD_ETL`) if any condition holds
@@ -219,4 +230,4 @@ Every active `MappingIR` starts at `LOW` and escalates strictly according to str
 | `ACTIVE` / `UNKNOWN` | `LOW` or `MEDIUM` (pure SQL / standard `IKM`/`CKM`) | `DETERMINISTIC` | Lower directly via `sqlglot` + Jinja2 templates (`dbt-core v1` + Cosmos DAG). |
 | `ACTIVE` / `UNKNOWN` | `HIGH` or `VERY HIGH` (SQL-expressible) | `HYBRID_LLM` | Deterministic scaffold + hybrid LLM refinement and bounded auto-fix. |
 | `ACTIVE` / `UNKNOWN` | `FILE` / `LKM` Sqoop / `JKM` CDC / Jython-Groovy | `OFFLOAD_ETL` | Emit `dlt` / `Apache Hop` / Spark offload manifest (`ODI-ANA-003`) + optional downstream dbt model for SQL steps. |
-| `ACTIVE` / `UNKNOWN` | Package with `0` or `>= 2` mappings / Plain Export | `REJECTED` | Fail loud at Stage 1 (`ODI-ING-005` / `ODI-ING-006`). |
+| `ACTIVE` / `UNKNOWN` | Package that the guard rejects / Plain Export | `REJECTED` | Fail loud at Stage 1 (`ODI-ING-005` / `ODI-ING-006`). |

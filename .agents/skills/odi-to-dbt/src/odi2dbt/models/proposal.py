@@ -138,6 +138,10 @@ class HierarchyProposal(BaseModel):
     selectors: list[ProposedSelector] = Field(default_factory=list)
     cosmos_dag_path: str
     cosmos_dag_kind: Literal["DbtDag", "DbtTaskGroup"] = "DbtDag"
+    # Set when package_name has several mapping steps: the DAG that starts this mapping's DAG,
+    # and every step of the package in flow order.
+    package_dag_path: str | None = None
+    package_steps: list[str] = Field(default_factory=list)
     auxiliary_steps: list[str] = Field(default_factory=list)
     trigger: TriggerSpec = Field(default_factory=TriggerSpec)
 
@@ -145,6 +149,13 @@ class HierarchyProposal(BaseModel):
     @classmethod
     def _validate_target_dialect(cls, value: str) -> str:
         return normalize_dialect(value)
+
+    @property
+    def unit_name(self) -> str:
+        """The package or mapping that this proposal converts; it names the proposal file."""
+        if self.package_dag_path:
+            return self.mapping_name
+        return self.package_name or self.mapping_name
 
     def to_yaml(self) -> str:
         return yaml.safe_dump(self.model_dump(mode="json"), sort_keys=False)
@@ -204,6 +215,17 @@ class HierarchyProposal(BaseModel):
         if self.selectors:
             lines += ["", "## Selectors", ""]
             lines += [f"- `{sel.name}`: {', '.join(sel.models) or '-'}" for sel in self.selectors]
+        if self.package_dag_path:
+            lines += [
+                "",
+                "## Package Order",
+                "",
+                f"Package `{self.package_name}` runs several mappings. Its DAG "
+                f"(`{self.package_dag_path}`) starts the DAG of each mapping in this order. `convert` "
+                "writes it when every mapping of the package is approved and converted:",
+                "",
+            ]
+            lines += [f"{i}. {step}" for i, step in enumerate(self.package_steps, start=1)]
         if self.auxiliary_steps:
             lines += ["", "## Package Steps Without a dbt Equivalent", ""]
             lines += [f"- {step} (the DAG task fails until a person implements it)" for step in self.auxiliary_steps]
@@ -214,6 +236,17 @@ class HierarchyProposal(BaseModel):
                 for o in self.offload_tasks
             ]
 
+        if self.package_dag_path:
+            starter = (
+                f"the package DAG (`{self.package_dag_path}`) starts it. The external scheduler "
+                "(for example Control-M) must start the package DAG with the cadence the ODI agent "
+                "or load plan used, and must not start this DAG as well."
+            )
+        else:
+            starter = (
+                "the external scheduler (for example Control-M) must start each run with the "
+                "cadence the ODI agent or load plan used."
+            )
         trig = self.trigger
         translation = (
             f"`{trig.airflow_schedule}`"
@@ -231,8 +264,7 @@ class HierarchyProposal(BaseModel):
             f"| Exact Airflow translation (`trigger.airflow_schedule`) | {translation} |",
             f"| `trigger.max_active_runs` | `{trig.max_active_runs}` |",
             "",
-            "`external_scheduler`: the DAG has `schedule=None`; the external scheduler (for example "
-            "Control-M) must start each run with the cadence the ODI agent or load plan used. "
+            f"`external_scheduler`: the DAG has `schedule=None`; {starter} "
             "`airflow_schedule` fails closed (`ODI-DAG-002`): an ODI package export has no schedule to "
             "carry over. Edit `trigger.model` or `trigger.max_active_runs` in the proposal file and "
             "approve it again to change them; the other trigger fields are read-only.",

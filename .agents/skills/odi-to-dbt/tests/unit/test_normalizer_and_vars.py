@@ -12,10 +12,10 @@ from odi2dbt.models.ir import AttributeIR, ComponentIR, MappingIR
 
 def test_single_mapping_join_normalization_and_lineage(odi_fixtures_dir: Path) -> None:
     doc = load_odi_xml(odi_fixtures_dir / "odi_single_mapping_join.xml")
-    mappings, reusables, pkg, diags, accepted = normalize_document(doc)
+    mappings, reusables, packages, diags, accepted = normalize_document(doc)
 
     assert accepted is True
-    assert pkg is None
+    assert packages == []
     assert len(reusables) == 0
     assert len(mappings) == 1
 
@@ -46,10 +46,9 @@ def test_single_mapping_join_normalization_and_lineage(odi_fixtures_dir: Path) -
 
 def test_single_mapping_package_xkm_is_not_offload(odi_fixtures_dir: Path) -> None:
     doc = load_odi_xml(odi_fixtures_dir / "odi_pkg_single_mapping.xml")
-    mappings, _, pkg, _, accepted = normalize_document(doc)
+    mappings, _, (pkg,), _, accepted = normalize_document(doc)
 
     assert accepted is True
-    assert pkg is not None
     assert pkg.package_name == "New Package"
     assert pkg.mapping_name == "Copy (2) of New_Mapping"
     assert len(mappings) == 1
@@ -84,8 +83,9 @@ def test_adwc_and_bdc_extracted_mappings_km_and_offload_classification(odi_fixtu
     assert len(bdc_maps) == 7
     bdc_by_name = {m.mapping_name: assess_mapping(m) for m in bdc_maps}
     sqoop = bdc_by_name["MAP Load Customer Data to HIVE (Sqoop or Spark)"]
-    assert sqoop.route == "HYBRID_LLM"
-    assert {"ODI-ANA-002", "ODI-ANA-009"} <= {d.code for d in sqoop.diagnostics}
+    # The package step picks one deployment spec, so its file staging KM decides the route.
+    assert sqoop.route == "OFFLOAD_ETL"
+    assert {d.code for d in sqoop.diagnostics}.isdisjoint({"ODI-ANA-002", "ODI-ANA-009"})
     assert bdc_by_name["MAP Load Customer Source Table from File"].route == "OFFLOAD_ETL"
     assert "LKM_TRANSPORT_OFFLOAD" in bdc_by_name["MAP Load Customer Source Table from File"].triggers
 

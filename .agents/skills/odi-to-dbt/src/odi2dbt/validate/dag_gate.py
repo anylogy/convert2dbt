@@ -6,6 +6,8 @@ Convert writes one Cosmos DAG per mapping or package, into `--dbt-dir` or into
 - The DAG must parse as Python (ODI-VAL-003).
 - A DAG with the fail-closed guard task belongs to a mapping that convert blocked: it can
   never run, so it fails the gate (ODI-VAL-008) until the mapping converts cleanly.
+- The DAG of a package with several mappings starts the DAGs that `MAPPING_DAG_IDS` lists; each
+  one must be among the DAGs that the gate is given (ODI-VAL-011).
 - A mapping whose models or snapshots still hold TODO(odi2dbt) placeholders must not have a
   runnable DAG: every DAG of that mapping must keep the fail-closed guard (ODI-VAL-008).
 
@@ -40,6 +42,8 @@ class DagFile:
     unit: MappingUnit | None
     guard_message: str | None
     has_guard: bool
+    dag_id: str | None = None
+    mapping_dag_ids: tuple[str, ...] = ()
 
 
 def _norm(value: str) -> str:
@@ -95,6 +99,19 @@ def _guard_message(tree: ast.AST) -> tuple[bool, str | None]:
     return False, None
 
 
+def _module_literal(tree: ast.Module, name: str) -> object:
+    """Value of the module constant ``name``; None when it is absent or not a literal."""
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            try:
+                return ast.literal_eval(node.value)
+            except ValueError:
+                return None
+    return None
+
+
 def _diag(code: str, path: Path, message: str) -> ConversionDiagnostic:
     return ConversionDiagnostic.from_code(
         code, source_artifact=path.name, target_path=path, message=message
@@ -121,8 +138,38 @@ def inspect_dags(
             )
             continue
         has_guard, message = _guard_message(tree)
-        dags.append(DagFile(path, label, provenance_unit(text), message, has_guard))
+        dag_id = _module_literal(tree, "DAG_ID")
+        started = _module_literal(tree, "MAPPING_DAG_IDS")
+        dags.append(
+            DagFile(
+                path,
+                label,
+                provenance_unit(text),
+                message,
+                has_guard,
+                dag_id=dag_id if isinstance(dag_id, str) else None,
+                mapping_dag_ids=tuple(str(d) for d in started) if isinstance(started, list) else (),
+            )
+        )
     return dags, diags
+
+
+def check_package_dags(dags: Sequence[DagFile]) -> list[ConversionDiagnostic]:
+    """ODI-VAL-011 for each package DAG that starts a DAG which is not among ``dags``."""
+    known = {dag.dag_id for dag in dags}
+    diags: list[ConversionDiagnostic] = []
+    for dag in dags:
+        missing = [dag_id for dag_id in dag.mapping_dag_ids if dag_id not in known]
+        if missing:
+            diags.append(
+                _diag(
+                    "ODI-VAL-011",
+                    dag.path,
+                    f"Package DAG '{dag.label}' starts DAGs that do not exist: "
+                    f"{', '.join(missing)}. Convert every mapping of the package again.",
+                )
+            )
+    return diags
 
 
 def check_dag_guards(
