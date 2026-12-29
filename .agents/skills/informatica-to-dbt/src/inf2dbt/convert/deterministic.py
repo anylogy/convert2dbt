@@ -90,6 +90,7 @@ from inf2dbt.convert.typeflow import (
 from inf2dbt.convert.typeflow import (
     is_string_datatype as _is_string_datatype,
 )
+from inf2dbt.convert.unused_ports import leave_out_unused_ports
 from inf2dbt.convert.update_flags import replace_dd_constants, trace_update_strategy_flags
 from inf2dbt.core import escaping
 from inf2dbt.core.naming import NameRegistry, stable_stem
@@ -103,6 +104,7 @@ from inf2dbt.ingest.session_overrides import (
     get_attr_ci,
     merged_node_attrs,
     override_only_param_names,
+    own_table_truncate,
     resolve_lookup_override,
     resolve_source_override,
     resolve_target_override,
@@ -706,6 +708,119 @@ def _active_input_default(port: PortIR) -> str | None:
     return default
 
 
+_ERROR_DEFAULT_RE = re.compile(r"\s*ERROR\s*\(\s*'(?:''|[^'])*'\s*\)\s*", re.IGNORECASE)
+_ERROR_DEFAULT_NODE_TYPES = frozenset(
+    {"Expression", "Filter", "Router", "Sorter", "Update Strategy"}
+)
+
+
+def _skip_null_input_rows(
+    mapping: MappingIR,
+    node: NodeIR,
+    *,
+    unique_cte: Callable[[str], str],
+    upstream_cte: str,
+    incoming_map: Mapping[str, str],
+    diagnostics: list[ConversionDiagnostic],
+) -> tuple[CteBlock | None, NodeIR]:
+    """Filter out the rows that an ERROR() input default makes PowerCenter skip.
+
+    The default replaces a NULL input, so ERROR() skips each row where that input is NULL, before
+    the transformation sees it. Returns the filter CTE and the node without those defaults. A port
+    without a converted input column keeps its default and is blocked by the normal lowering.
+    """
+    if node.node_type not in _ERROR_DEFAULT_NODE_TYPES:
+        return None, node
+    columns = {
+        p.name: incoming_map[p.name]
+        for p in node.ports
+        if _ERROR_DEFAULT_RE.fullmatch(_active_input_default(p) or "")
+        and p.name in incoming_map
+        and not has_todo_marker(incoming_map[p.name])
+    }
+    if not columns:
+        return None, node
+    names = ", ".join(columns)
+    block = CteBlock(
+        name=unique_cte(f"{node.instance_name}_input"),
+        sql=(
+            f"select *\nfrom {upstream_cte}\nwhere "
+            + "\n    and ".join(f"{c} is not null" for c in dict.fromkeys(columns.values()))
+        ),
+        comment=f"{node.instance_name}: ERROR() input default skips rows with NULL in {names}",
+    )
+    diagnostics.append(
+        ConversionDiagnostic.from_code(
+            "INF-GEN-028",
+            source_artifact=mapping.artifact_id,
+            node_name=node.instance_name,
+            message=(
+                f"'{node.instance_name}' skips rows with NULL in {names}, as the ERROR() input "
+                "default does in PowerCenter. A session with 'Stop on errors' above 0 fails at "
+                "that many skipped rows instead; the model does not."
+            ),
+        )
+    )
+    ports = [
+        p.model_copy(update={"default_value": None}) if p.name in columns else p
+        for p in node.ports
+    ]
+    return block, node.model_copy(update={"ports": ports})
+
+
+def _is_untranslatable(node: NodeIR, port: PortIR) -> bool:
+    if not port.expression:
+        return False
+    return has_todo_marker(translate_expression(port.expression, node_name=node.instance_name).sql)
+
+
+def _model_mapping(
+    mapping: MappingIR,
+    branch_nodes: list[str],
+    used_outputs: Iterable[tuple[str, str]],
+    *,
+    model_name: str,
+    project_config: ProjectConfig,
+    diagnostics: list[ConversionDiagnostic],
+) -> tuple[MappingIR, dict[str, list[str]]]:
+    """Return the mapping as one model needs it: blocked outputs it does not use become NULL."""
+    row_order = project_config.overrides.row_order
+    order_ports = {
+        inst: [k.port for k in parse_row_order(row_order[key])]
+        for inst in branch_nodes
+        if (key := row_order_key(mapping.folder_name, mapping.mapping_name, inst)) in row_order
+    }
+    pruned, left_out = leave_out_unused_ports(
+        mapping,
+        branch_nodes,
+        used_outputs,
+        is_untranslatable=_is_untranslatable,
+        row_order_ports=order_ports,
+    )
+    for inst, ports in left_out.items():
+        diagnostics.append(
+            ConversionDiagnostic.from_code(
+                "INF-GEN-029",
+                source_artifact=mapping.artifact_id,
+                node_name=inst,
+                message=(
+                    f"Model '{model_name}' does not use {', '.join(ports)} of '{inst}', whose "
+                    "logic cannot be converted. The model carries NULL there and no column of it "
+                    "depends on the value."
+                ),
+            )
+        )
+    return pruned, left_out
+
+
+def _note_left_out_ports(ctes: list[CteBlock], left_out: Mapping[str, list[str]]) -> None:
+    for inst, ports in left_out.items():
+        cte = next((c for c in ctes if c.name == _sql_ident(inst)), None)
+        if cte is not None:
+            note = f"Not used by this model, so not converted: {', '.join(ports)}"
+            cte.comment = f"{cte.comment}\n{note}" if cte.comment else note
+
+
 def _input_default_blockers_for_branch(
     mapping: MappingIR,
     branch_nodes: list[str],
@@ -860,6 +975,8 @@ def _resolve_write_mode(
     treat = get_attr_ci(sess, "Treat source rows as").lower()
     test_load = get_attr_ci(sess, "Enable Test Load").upper()
     truncate_raw = get_attr_ci(tgt_attrs, "Truncate target table option").upper()
+    if own_table_truncate(mapping, target_node) is not None:
+        truncate_raw = "YES"
     insert_flag = get_attr_ci(tgt_attrs, "Insert").upper()
     upd_as_upd = get_attr_ci(tgt_attrs, "Update as Update").upper()
     upd_as_ins = get_attr_ci(tgt_attrs, "Update as Insert").upper()
@@ -1522,6 +1639,21 @@ def _append_cte_todo(cte: CteBlock, message: str) -> None:
     """Attach a sanitized TODO(inf2dbt) INF-GEN-006 comment onto a CTE block."""
     marker = f"{TODO_MARKER}: INF-GEN-006 {sanitize_sql_comment(message, limit=140)}"
     cte.comment = f"{cte.comment}\n-- {marker}" if cte.comment else marker
+
+
+def _mark_blocked_ctes(
+    ctes: list[CteBlock], blockers: list[ConversionDiagnostic], mapping_name: str
+) -> None:
+    """Leave a TODO(inf2dbt) in the model for every blocker, so validate rejects the model.
+
+    The marker names the transformation only: a message can quote source literals.
+    """
+    for blocker in blockers:
+        name = _sql_ident(blocker.node_name or "")
+        cte = next((c for c in ctes if c.name == name), ctes[0] if ctes else None)
+        if cte is not None and TODO_MARKER not in f"{cte.comment}\n{cte.sql}":
+            where = blocker.node_name or mapping_name
+            _append_cte_todo(cte, f"{where} is blocked, see the conversion diagnostics")
 
 
 def _inject_staging_todos(body: str, messages: list[str]) -> str:
@@ -5327,6 +5459,8 @@ def _lower_scoped_node_chain(
             initial_cte_available=initial.cte_available,
             initial_stream_cte=initial.stream_cte,
             cte_prefix=initial.cte_prefix,
+            # A macro caller may rely on one output row per input row.
+            skip_null_input_rows=False,
         )
     finally:
         _VAR_TYPES.reset(vt_tok)
@@ -5405,6 +5539,7 @@ def _lower_node_chain(
     reported_source_blockers: set[str] | None = None,
     mapplet_plans: Mapping[str, _ResolvedMappletPlan] | None = None,
     cte_prefix: str = "",
+    skip_null_input_rows: bool = True,
 ) -> tuple[
     list[CteBlock],
     dict[tuple[str, str], tuple[str, str]],
@@ -6124,6 +6259,19 @@ def _lower_node_chain(
                 passthrough_lineage[orig_pair] = cf_alias
 
         cte_name = _unique_cte(inst_name)
+
+        if skip_null_input_rows:
+            skip_cte, node = _skip_null_input_rows(
+                mapping,
+                node,
+                unique_cte=_unique_cte,
+                upstream_cte=base_up,
+                incoming_map=in_map,
+                diagnostics=diagnostics,
+            )
+            if skip_cte is not None:
+                ctes.append(skip_cte)
+                base_up = skip_cte.name
 
         order_by = _recorded_order_by(
             mapping, node, in_map, project_config=project_config, diagnostics=diagnostics
@@ -6923,15 +7071,23 @@ def _generate_shared_intermediate_sql(
         if mapplet_plans
         else plan.shared_nodes
     )
-    diagnostics.extend(
-        _branch_blockers(
-            mapping,
-            eff_shared_nodes,
-            nodes_by_name,
-            mapplet_plans=mapplet_plans,
-            row_order=project_config.overrides.row_order,
-        )
+    mapping, left_out = _model_mapping(
+        mapping,
+        eff_shared_nodes,
+        plan.export_map,
+        model_name=plan.model_name,
+        project_config=project_config,
+        diagnostics=diagnostics,
     )
+    nodes_by_name = {n.instance_name: n for n in mapping.nodes}
+    model_blockers = _branch_blockers(
+        mapping,
+        eff_shared_nodes,
+        nodes_by_name,
+        mapplet_plans=mapplet_plans,
+        row_order=project_config.overrides.row_order,
+    )
+    diagnostics.extend(model_blockers)
 
     def _src_ref(src_node: NodeIR) -> str:
         expr, _ = _source_model_ref(
@@ -6974,6 +7130,8 @@ def _generate_shared_intermediate_sql(
         reported_source_blockers=reported_source_blockers,
         mapplet_plans=mapplet_plans,
     )
+    _note_left_out_ports(ctes, left_out)
+    _mark_blocked_ctes(ctes, model_blockers, mapping.mapping_name)
     if not final_from:
         empty_sql = (
             "select 1 as placeholder from dual where 1 = 0"
@@ -7066,15 +7224,27 @@ def _generate_target_branch_sql(
         branch_nodes = _prune_shared_source_mapplet_ancestors(
             mapping, branch_nodes, {target_node.instance_name}, mapplet_plans
         )
-    diagnostics.extend(
-        _branch_blockers(
-            mapping,
-            branch_nodes,
-            nodes_by_name,
-            mapplet_plans=mapplet_plans,
-            row_order=project_config.overrides.row_order,
-        )
+    mapping, left_out = _model_mapping(
+        mapping,
+        branch_nodes,
+        [
+            (c.from_instance, c.from_field)
+            for c in mapping.connectors
+            if c.to_instance == target_node.instance_name
+        ],
+        model_name=proposed.model_name,
+        project_config=project_config,
+        diagnostics=diagnostics,
     )
+    nodes_by_name = {n.instance_name: n for n in mapping.nodes}
+    model_blockers = _branch_blockers(
+        mapping,
+        branch_nodes,
+        nodes_by_name,
+        mapplet_plans=mapplet_plans,
+        row_order=project_config.overrides.row_order,
+    )
+    diagnostics.extend(model_blockers)
 
     models_by_name = {m.model_name: m for m in proposal.models}
     stg_via: dict[str, str] = {}
@@ -7145,6 +7315,9 @@ def _generate_target_branch_sql(
         mapplet_plans=mapplet_plans,
     )
 
+    _note_left_out_ports(ctes, left_out)
+    _mark_blocked_ctes(ctes, model_blockers, mapping.mapping_name)
+
     final_from = current_stream_cte
     if not final_from:
         src_nodes = [n for n in mapping.nodes if n.node_type == "Source Definition"]
@@ -7177,6 +7350,31 @@ def _generate_target_branch_sql(
     ]
     branch_pre_post_nodes.append(target_node)
     pre_post_items = collect_node_pre_post_sql(mapping, branch_pre_post_nodes)
+    own_truncate = own_table_truncate(mapping, target_node)
+    if own_truncate is not None:
+        pre_post_items = [
+            i
+            for i in pre_post_items
+            if (i.node_name, i.hook_kind) != (target_node.instance_name, "Pre SQL")
+        ]
+        diagnostics.append(
+            ConversionDiagnostic.from_code(
+                "INF-GEN-027",
+                source_artifact=mapping.artifact_id,
+                node_name=target_node.instance_name,
+                message=(
+                    f"Pre SQL '{sanitize_sql_comment(own_truncate.sql_text, limit=120)}' empties "
+                    f"target '{target_node.instance_name}' before each load, so the model is "
+                    "rebuilt on every run."
+                    + (
+                        f" The export does not say which schema the session writes to: confirm "
+                        f"that it is {own_truncate.schema}."
+                        if own_truncate.schema and not own_truncate.schema_confirmed
+                        else ""
+                    )
+                ),
+            )
+        )
     _block_pre_post_sql_items(
         mapping, pre_post_items, diagnostics, ctes, reported_keys=reported_pre_post_keys
     )
@@ -7402,6 +7600,17 @@ def _generate_unrouted_router_default_sql(
         ]
     else:
         chain_nodes = all_chain_nodes
+
+    # The test only counts rows, so it uses no output port.
+    mapping, _ = _model_mapping(
+        mapping,
+        chain_nodes,
+        [],
+        model_name=router_node.instance_name,
+        project_config=project_config,
+        diagnostics=[],
+    )
+    nodes_by_name = {n.instance_name: n for n in mapping.nodes}
 
     if _branch_blockers(
         mapping,

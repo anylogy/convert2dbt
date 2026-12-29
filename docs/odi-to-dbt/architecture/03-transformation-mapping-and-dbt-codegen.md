@@ -76,6 +76,11 @@ Before creating any dbt or Airflow artifacts, `odi2dbt propose` synthesizes a co
 | **`SUBQUERY_FILTER`** | `WHERE EXISTS (...)` / `WHERE col IN (SELECT ...)` | Lowers semi-join / anti-join (`NOT EXISTS`) deterministically. |
 | **`REUSABLEMAPPING`** | Ephemeral `int_` model or inline CTE | Binds `INPUTSIGNATURE` attributes to caller inputs and projects `OUTPUTSIGNATURE` attributes. |
 
+### Blocked Attributes That a Model Does Not Read
+
+An `EXPRESSION` attribute that cannot be converted blocks only the models that read it.
+`_resolve_blocked_items` in `convert/deterministic.py` decides this once all models are written; an unread attribute becomes `NULL` with `ODI-GEN-016`.
+
 ### Component Property Accounting
 
 ODI exports a component property only when the designer set it, so a present property is a non-default setting.

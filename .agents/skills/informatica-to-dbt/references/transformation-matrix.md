@@ -31,10 +31,21 @@ To accept a new attribute, add a rule with the reason it does not change the res
 | :--- | :--- | :--- |
 | **Update Strategy** | `materialized='incremental'` + `unique_key` | In a data-driven session, the flag expression is traced through the dataflow: `DD_*` constants, the numbers `0` to `3`, `IIF`, `DECODE` with a default, and ports that carry them (Expression ports, connectors, Router groups, input defaults). A flag that cannot be traced to a closed set of operations blocks (`INF-GEN-006`). `DD_*` constants anywhere in an expression are translated to their numbers. `DD_INSERT` + `DD_UPDATE` with a primary key lowers to an incremental `merge` updating only connected columns (`merge_update_columns`). `DD_UPDATE`-only, `DD_DELETE`, `DD_REJECT`, and upserts without a primary key are blocked fail-closed (`INF-GEN-006`); hooks are forbidden (`INF-VAL-005`). |
 | **Insert-only load on a keyed target** | `materialized='incremental'`, `incremental_strategy='append'` + anti-join | "Treat source rows as Insert" (or data-driven flags that are all `DD_INSERT`) with a target `PRIMARY KEY` and `Truncate target table option = NO` appends only rows whose key is not in `{{ this }}`: PowerCenter rejects a duplicate-key insert and keeps the existing row, so this is never a `merge`. The first run needs a backfill of the existing table. Without a primary key the load stays a plain append. |
+| **Pre SQL that truncates the target itself** | `materialized='table'` | One `TRUNCATE TABLE [schema.]<target>` statement, with an optional `DROP STORAGE` or `REUSE STORAGE`, means the same as `Truncate target table option = YES`, with an `INF-GEN-027` warning that asks to confirm the schema when the export does not give it. Any other table, a second statement, a parameter or a quoted name keeps the Pre SQL blocked (`INF-GEN-006`). Post SQL is always blocked. |
 | **Dynamic Lookup** | Intra-batch dedup + incremental `merge` | Blocked fail-closed deterministically (`INF-GEN-006`). Replace mutable cache (`NewLookupRow = 0/1/2`) with `ROW_NUMBER() OVER (PARTITION BY bk ORDER BY event_ts DESC) = 1` + incremental `merge` or `dbt snapshot` after SME review. |
 | **Unconnected Lookup (`:LKP.*`)** | Hoisted `LEFT JOIN` CTE | Hoist `:LKP.name(args)` into a `LEFT JOIN` CTE while preserving short-circuit `CASE WHEN cond THEN lkp.val ELSE NULL END`. |
 | **Stateful `LOCAL VARIABLE`** | `LAG` / `LEAD` / `ROW_NUMBER` / running `SUM() OVER` | A variable at index `i` referencing itself or variable `j >= i` reads the prior row's retained value. `assess` emits `INF-GEN-003` and routes to `HYBRID_LLM`; deterministic conversion blocks it (`INF-GEN-006`) unless a reviewer records the input row order in `overrides.yml` `row_order`. With an entry, previous-row reads, counters, running totals and carried values become window functions, and any other shape stays blocked (see [overrides.md](overrides.md)). |
 | **Normalizer** | `UNPIVOT`, `LATERAL`, or `UNION ALL` | Lower `OCCURS > 1` repeating column groups into explicit row expansion CTEs. |
+
+## Blocked ports that a model does not use
+
+One mapping often computes a port for one target and carries it past the others.
+When an Expression output cannot be converted, only the models that use it are blocked.
+A model that does not use it carries `NULL` in that port, names it in a comment, and gets an `INF-GEN-029` note.
+
+A port counts as used when it feeds a column of the model, a filter, router or join condition, a sort or `row_order` key, or a transformation whose ports are not traced one by one (Aggregator, Rank, Lookup, mapplet, and others).
+A port with a side effect (`ERROR`, `ABORT`, `SETVARIABLE`, a stored or external procedure) always blocks.
+The mapping stays `PARTIAL`, and its DAG task stays blocked, while any of its models is blocked.
 
 ## Tier 3 - Fail-Loud Offload or Manual Redesign
 

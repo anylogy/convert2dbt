@@ -17,7 +17,7 @@ Load this reference when translating or reviewing PowerCenter expressions across
 | `SUM(amt, cond)` / `COUNT(x, cond)` | `SUM(CASE WHEN cond THEN amt END)` | Applies to `SUM`, `COUNT`, `AVG`, `MIN`, `MAX` inside Aggregators. |
 | `FIRST(x[, cond])` / `LAST(x[, cond])` | `INF-GEN-006` placeholder | See the FIRST and LAST rules below. Never `MIN` / `MAX`. |
 | `ABORT(msg)` | `INF-GEN-006` placeholder | ABORT stops the session; SQL has no equivalent, and a NULL would load bad rows silently. Replace it with a dbt test or an error-row filter. |
-| `ERROR(msg)` | `INF-GEN-006` placeholder | Active `ERROR()` skips/rejects the row in PowerCenter; fails closed with `INF-GEN-006` (including `ERROR('transformation error')`). Only `OUTPUT`-port `DEFAULTVALUE` boilerplate is ignored. |
+| `ERROR(msg)` | `INF-GEN-006` placeholder | Active `ERROR()` skips/rejects the row in PowerCenter; fails closed with `INF-GEN-006` (including `ERROR('transformation error')`). `OUTPUT`-port `DEFAULTVALUE` boilerplate is ignored, and an input-port default can become a row filter (see the port DEFAULTVALUE rules below). |
 
 ### IIF omitted value2 rules
 
@@ -172,7 +172,7 @@ Mapping parameters and variables with no initial value get the PowerCenter datat
 | `$$MAPPING_VAR` | `{{ var('mapping_var') }}` | Register defaults in `dbt_project.yml` `vars:`. |
 | `$$STRING_VAR` (named in `string_vars`) | `'{{ var("string_var") \| string \| replace("'", "''") }}'` | String parameters become quoted, quote-escaped SQL literals. |
 | `SETVARIABLE($$V, expr)` | `expr` | Evaluates value in SQL; persist watermark state via dbt incremental `max()` instead of repository variables. |
-| `ERROR(msg)` | `INF-GEN-006` placeholder | Active `ERROR()` in any expression (including `ERROR('transformation error')`) rejects the row in PowerCenter and fails closed with `INF-GEN-006` + `TODO(inf2dbt)`. Ignore only PowerCenter Designer's `OUTPUT`-port `DEFAULTVALUE` boilerplate. |
+| `ERROR(msg)` | `INF-GEN-006` placeholder | Active `ERROR()` in any expression (including `ERROR('transformation error')`) rejects the row in PowerCenter and fails closed with `INF-GEN-006` + `TODO(inf2dbt)`. Ignore PowerCenter Designer's `OUTPUT`-port `DEFAULTVALUE` boilerplate; an input-port default can become a row filter (see the port DEFAULTVALUE rules below). |
 | `:LKP.name(args)` | Hoisted `LEFT JOIN` CTE | Never leave raw `:LKP.*` in emitted SQL (triggers `INF-VAL-001`). |
 
 ### TO_INTEGER and TO_BIGINT rules
@@ -236,7 +236,11 @@ Mapping parameters and variables with no initial value get the PowerCenter datat
 - PowerCenter Designer populates `DEFAULTVALUE="ERROR('transformation error')"` as boilerplate on `OUTPUT` ports for runtime evaluation errors (such as division by zero); that output-port boilerplate is ignored unless invoked inside an active `EXPRESSION`.
 - On `INPUT` and `INPUT/OUTPUT` ports outside Lookups, a non-empty, non-`NULL` `DEFAULTVALUE` replaces incoming `NULL` values before transformation expressions, filters, router conditions, or join conditions run.
   - `Expression`, `Filter`, `Router`, `Joiner` (wrapping outer-nullable inputs pre-join so unmatched outer rows stay `NULL`), `Sorter`, and pass-through transformations honour valid input-port defaults via `COALESCE(col, default)`.
-  - Input defaults that invoke `ERROR(...)` or `ABORT(...)`, fail expression translation, or violate port typeflow fail closed with `INF-GEN-006` / `INF-PRS-002` + `TODO(inf2dbt)`.
+  - `ERROR(...)` as the whole default of a connected input port skips the rows where that input is NULL, as PowerCenter does.
+    On `Expression`, `Filter`, `Router`, `Sorter` and `Update Strategy` it becomes a `where <port> is not null` step, even when nothing else reads the port, with an `INF-GEN-028` warning.
+    PowerCenter counts and logs each skipped row, and a session with "Stop on errors" can fail; the model does neither, so compare the row counts.
+    It stays blocked in a mapplet, on every other transformation, and on an unconnected port.
+  - Input defaults that invoke `ABORT(...)` or use `ERROR(...)` inside a larger expression, fail expression translation, or violate port typeflow fail closed with `INF-GEN-006` / `INF-PRS-002` + `TODO(inf2dbt)`.
   - Input-port `DEFAULTVALUE` on `Aggregator`, `Rank`, `Union`, and non-lookup `Lookup Procedure` input ports fails closed with `INF-GEN-006` + `TODO(inf2dbt)`.
 
 ### Native SQL overrides and Source Filter rules

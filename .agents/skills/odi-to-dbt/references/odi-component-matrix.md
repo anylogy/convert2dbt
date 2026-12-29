@@ -33,6 +33,13 @@
 | **Blocked** | `DIMENSION`, `CUBE`, `FILE` as a target | `ODI-GEN-007`: not a plain table load |
 | **Tier 3** | `FILE` | Decoupled `dlt` / `Apache Hop` offload (`ODI-ANA-003`) |
 
+## Blocked attributes that a model does not read
+
+ODI leaves an `EXPRESSION` attribute that nothing reads out of the SQL it generates.
+When such an attribute cannot be converted, the model carries `NULL` for it, with a comment and an `ODI-GEN-016` note, instead of a blocker.
+An attribute that a column, filter, join or any other component of the model reads still blocks, and so does every blocked attribute of a model that has another blocker.
+Attributes inside a reusable mapping always block.
+
 ## Component property accounting
 
 ODI exports a component property only when the designer set it, so every property that is present is a setting to honour.
