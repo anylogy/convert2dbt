@@ -107,7 +107,7 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
     "ODI-GEN-003": (
         ErrorKind.GENERATION,
         ErrorSeverity.ERROR,
-        "Complex IKM SCD1+SCD2 hybrid or custom KM override escalated to the LLM gateway.",
+        "An SCD Type 2 target needs the role of its columns in overrides.yml scd2_targets.",
     ),
     "ODI-GEN-004": (
         ErrorKind.GENERATION,
@@ -164,6 +164,11 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorKind.GENERATION,
         ErrorSeverity.WARNING,
         "Orphaned generator-owned file remains in the dbt project directory and is no longer produced by any active mapping or proposal.",
+    ),
+    "ODI-GEN-015": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "An SCD Type 2 table is built from a dbt snapshot, as recorded in overrides.yml scd2_targets; load the existing history before the first run.",
     ),
     "ODI-SED-001": (
         ErrorKind.GENERATION,

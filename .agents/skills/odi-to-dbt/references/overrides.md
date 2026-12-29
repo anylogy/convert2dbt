@@ -36,6 +36,7 @@ Keys that name a component accept, from most to least specific:
 | `cdc_watermark_overrides` | `{<component key>: <column>}` or `{<component key>: {source_column: <col>, target_column: <col>}}` | Sets the reviewed journal watermark column for a JKM or `JOURNALIZED_DATA_ONLY` source so the incremental mart filters with `is_incremental()` instead of reading the full table (`ODI-GEN-006`). |
 | `unmapped_column_overrides` | `{<component key>: {<COLUMN>: <ODI/SQL expression or NULL>}}` | Supplies an explicit default expression (or acknowledges `NULL` on a nullable column) for an unmapped target column (`ODI-GEN-009`). |
 | `type_overrides` | `{<component key>: {<COLUMN>: <target SQL datatype>}}` | Sets the reviewed target SQL datatype for a lossy or unconstrained ODI column type such as `TIMESTAMP WITH TIME ZONE` or unconstrained `NUMBER` on fixed-scale targets (`ODI-GEN-007`). |
+| `scd2_targets` | `{<component key>: {<role>: <column>, ...}}` | The role of every column of an SCD Type 2 target, so that a dbt snapshot keeps its history (`ODI-GEN-003`). |
 | `flow_control_acknowledged` | `[<mapping>::<component>, ...]` (or `[<component>, ...]` when unique across the corpus) | Accepts that CKM `FLOW_CONTROL` rows (sent to `E$` tables in ODI) are not filtered in dbt; bare names matching multiple mappings are rejected. |
 | `run_id_var` | `<dbt_var_name>` (matching `[A-Za-z_][A-Za-z0-9_]*`) | Opt-in dbt var name carrying a numeric run id for `odiRef.getSession("SESS_NO")` (`ODI-GEN-007`). When omitted, `SESS_NO` stays `'{{ invocation_id }}'` and numeric uses fail closed. |
 
@@ -55,6 +56,39 @@ Trade-offs to review before enabling `run_id_var`:
 - The value comes from Airflow (or `dag_run.conf`), not from the ODI work repository `SNP_SESSION` sequence, so session numbers will differ from legacy ODI runs during dual-run parity reconciliation (exclude audit session-id columns or supply a fixed value in `dag_run.conf` or `dbt run --vars` when reconciling).
 - If `dag_run.id` is unavailable (for example `airflow tasks test`), the `logical_date` epoch-second fallback is not unique across same-second runs and exceeds 32-bit `INTEGER` after 2038; pass an explicit sequence/order id in `dag_run.conf` when strict 32-bit uniqueness or cross-environment monotonicity is required.
 - Running `dbt run` manually outside Airflow without `dbt run --vars '{"<run_id_var>": <integer>}'` falls back to the `0` entry in `dbt_project.yml`; always pass dbt vars on manual runs (or remove the default after validation if you prefer bare CLI runs to fail closed).
+
+### SCD Type 2 Targets (`scd2_targets`)
+
+A target loaded by the ODI Slowly Changing Dimension IKM is blocked (`ODI-GEN-003`) until you record it.
+The message lists the roles that the ODI model declares; an entry that contradicts them stops `propose` and `convert`.
+Give every column of the target one role:
+
+```yaml
+scd2_targets:
+  DIM_CUSTOMER:
+    natural_key: [SRC_CUST_ID]
+    tracked: [CUST_CITY, CUST_REGION]
+    valid_from: EFF_DT
+    valid_to: END_DT
+    open_end: 2400-01-01
+    current_flag: CURRENT_RECORD
+    current_flag_values: ["1", "0"]
+    surrogate_key: CUST_DIM_ID
+```
+
+- A new version starts when a `tracked` column changes.
+- `open_end` is the end date of current rows; leave it out when it is `NULL`. `current_flag_values` is `[<current>, <expired>]`. Take both from the legacy table, not from this example.
+- Leave out `current_flag` or `surrogate_key` when the table has none.
+
+`convert` then writes three nodes: `<target>__scd2_input` (the current rows, with the natural key and the tracked columns), the snapshot `snp_<target>`, and the view `<target>` with the legacy column names and order.
+
+Check these points with the user, because the result differs from the ODI load (`ODI-GEN-015`):
+
+- Versions start and end at the time of the dbt snapshot run, not at a date from the source.
+- History starts empty. Load the legacy history into the snapshot table before the first run.
+- The surrogate key becomes the snapshot's text id (`dbt_scd_id`). Fact tables that store the old key must be rebuilt on the new one.
+- A column that ODI overwrites in place has no role. In `tracked` it adds versions the legacy table did not have; the alternative is to leave the target blocked.
+- Tests for checks on the date, flag and surrogate key columns are not generated.
 
 ### Refreshed ODI Variables
 

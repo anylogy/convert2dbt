@@ -255,6 +255,12 @@ DIAGNOSTIC_CATALOG: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         "the relation from landing/ before the first run. A number that does not match its "
         "picture becomes NULL.",
     ),
+    "INF-GEN-026": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.WARNING,
+        "An SCD Type 2 table is built from a dbt snapshot, as recorded in overrides.yml "
+        "scd2_targets; load the existing history before the first run.",
+    ),
     "INF-SED-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.INFO,

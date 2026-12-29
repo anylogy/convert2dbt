@@ -1,5 +1,7 @@
 {{ provenance_header }}
+{% if todo %}
 -- {{ todo | sql_comment }}
+{% endif %}
 {{ '{%' }} snapshot {{ snapshot_name }} {{ '%}' }}
 
 {{ '{{' }} config(

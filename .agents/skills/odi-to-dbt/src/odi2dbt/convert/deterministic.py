@@ -36,6 +36,7 @@ from odi2dbt.analyze.reusable import (
     output_signatures,
     parse_is_flatten,
 )
+from odi2dbt.analyze.scd2 import suggested_roles
 from odi2dbt.convert.blocking import add_blocking_markers
 from odi2dbt.convert.dbt_emitter import (
     escaped_jinja_diagnostics,
@@ -76,6 +77,7 @@ from odi2dbt.convert.typeflow import (
     is_string_type,
 )
 from odi2dbt.core import escaping
+from odi2dbt.core.scd2 import history_projections, review_note
 from odi2dbt.ingest.property_accounting import unaccounted_properties
 from odi2dbt.ingest.var_parser import (
     find_referenced_refreshed_vars,
@@ -94,16 +96,19 @@ from odi2dbt.propose.hierarchy_planner import (
     _lookup_schema_override,
     _override,
     analyze_unmapped_target_column,
+    apply_scd2_targets,
     cdc_source_reason,
     compute_merge_exclude_columns,
     extract_update_key,
     insert_only_missing_key_blocker,
+    is_scd2_history,
     mapping_source_dialect,
     resolve_cdc_watermark,
     resolve_column_override,
     resolve_ikm_load_plan,
     resolve_shared_intermediate_plan,
     resolve_target_load_order,
+    scd2_entry,
     slugify,
     target_type_blocker_message,
     upstream_components,
@@ -306,6 +311,8 @@ class DeterministicOdiEngine:
         *,
         reusable_mappings: Sequence[MappingIR] | Mapping[str, MappingIR] | None = None,
     ) -> ConversionResult:
+        legacy_targets = {c.name: c for c in mapping_ir.target_components}
+        mapping_ir = apply_scd2_targets(mapping_ir, config.overrides)
         self._m = mapping_ir
         self._root_artifact_id = mapping_ir.artifact_id
         self._cfg = config
@@ -537,7 +544,11 @@ class DeterministicOdiEngine:
                         f"Component '{comp.name}' has {comp_cdc}, which is only supported on source "
                         "datastores with cdc_watermark_overrides.",
                     )
-        marts = [m for m in proposal.models if m.layer == "marts"]
+        marts = [
+            m
+            for m in proposal.models
+            if m.layer == "marts" and not is_scd2_history(m, proposal.snapshots)
+        ]
         targets = [self._comps.get(pm.target_component or "") for pm in marts]
         target_inputs = [self._target_input(t) if t else None for t in targets]
         int_models = [m for m in proposal.models if m.layer == "intermediate" and not m.reusable_mapping]
@@ -914,13 +925,30 @@ class DeterministicOdiEngine:
                         f"CDC source '{src_comp.name}' ({cdc_reason}) feeds snapshot '{snp.snapshot_name}'; "
                         "dbt snapshots do not support is_incremental() watermark filtering.",
                     )
-            self._diag(
-                "ODI-GEN-003",
-                snp.target_component,
-                f"Target '{snp.target_component}' uses an ODI Slowly Changing Dimension IKM; a dbt "
-                "snapshot has different history columns (dbt_valid_from/to) than the ODI SCD table "
-                "(surrogate key, current flag, start/end dates). Review the draft snapshot.",
-            )
+            entry = scd2_entry(mapping_ir, tgt_comp, config.overrides) if tgt_comp else None
+            if entry is None:
+                roles = suggested_roles(tgt_comp) if tgt_comp else ""
+                self._diag(
+                    "ODI-GEN-003",
+                    snp.target_component,
+                    f"Target '{snp.target_component}' uses an ODI Slowly Changing Dimension IKM; a "
+                    "dbt snapshot has different history columns (dbt_valid_from/to) than the ODI "
+                    "SCD table (surrogate key, current flag, start/end dates). Record the role of "
+                    f"its columns in overrides.yml scd2_targets. ODI model: {roles}.",
+                )
+            else:
+                self._diag(
+                    "ODI-GEN-015",
+                    snp.target_component,
+                    f"SCD Type 2 table '{snp.target_component}' is built from the dbt snapshot "
+                    f"'{snp.snapshot_name}'. {review_note(entry)}",
+                )
+                for column in entry.input_columns():
+                    if quote_ident(column, self._tgt) != column:
+                        self._block(
+                            snp.target_component,
+                            f"snapshot column '{column}' needs quotes, which dbt does not add",
+                        )
             cols = [quote_ident(a.name, self._tgt) for a in (tgt_comp.attributes if tgt_comp else [])] or ["*"]
             snapshot_name = snp.snapshot_name
             if not _SIMPLE_IDENT_RE.match(snapshot_name):
@@ -938,9 +966,60 @@ class DeterministicOdiEngine:
                 updated_at=snp.updated_at,
                 columns=cols,
                 upstream_ref=snp.upstream_ref,
-                todo=f"{TODO_MARKER}: ODI-GEN-003 review SCD layout of {snp.target_component}",
+                todo=(
+                    f"{TODO_MARKER}: ODI-GEN-003 review SCD layout of {snp.target_component}"
+                    if entry is None
+                    else None
+                ),
             )
             files.append(GeneratedFile(relative_path=Path(snp.relative_path), content=snp_sql, file_kind="snapshot"))
+            view = next(
+                (pm for pm in proposal.models if is_scd2_history(pm, [snp])), None
+            )
+            if entry is not None and view is not None:
+                legacy = legacy_targets[snp.target_component]
+                types = {a.name.lower(): self._scd2_type(legacy, a) for a in legacy.attributes}
+                body = render_template(
+                    "scd2_history.sql.j2",
+                    tags=[],
+                    snapshot_name=snapshot_name,
+                    projections=history_projections(
+                        entry,
+                        [a.name for a in legacy.attributes],
+                        types,
+                        lambda name: quote_ident(name, self._tgt),
+                    ),
+                )
+                files.append(
+                    GeneratedFile(
+                        relative_path=Path(view.relative_path),
+                        content=f"{prov_header}\n{body}",
+                        file_kind="sql_model",
+                    )
+                )
+                if entry.surrogate_key:
+                    types[entry.surrogate_key.lower()] = None
+                marts_meta.append(
+                    {
+                        "name": view.model_name,
+                        "description": (
+                            f"SCD Type 2 history of {legacy.name}, migrated from ODI mapping "
+                            f"{mapping_ir.mapping_name}"
+                        ),
+                        "contract_enforced": False,
+                        "columns": [
+                            {
+                                "name": a.name,
+                                "quote": _needs_quoting(a.name),
+                                "data_type": types[a.name.lower()] or "",
+                                "tests": [],
+                            }
+                            for a in legacy.attributes
+                        ],
+                        "data_tests": [],
+                        "unique_combination": None,
+                    }
+                )
 
         for src_comp in cdc_sources:
             if src_comp.name not in handled_cdc_sources:
@@ -3147,6 +3226,14 @@ class DeterministicOdiEngine:
             )
             return _with_ctes([*ctes, (src_cte, select)], final_select)
         return _with_ctes(ctes, select)
+
+    def _scd2_type(self, target: ComponentIR, attr: AttributeIR) -> str | None:
+        override = resolve_column_override(
+            self._m, target, attr.name, self._cfg.overrides.type_overrides
+        )
+        return resolve_target_datatype(
+            attr, self._tgt, source_dialect=self._src, override_type=override
+        ).sql_type
 
     def _model_yml_entry(
         self, pm: ProposedModel, tgt: ComponentIR, *, folder_slug: str = ""

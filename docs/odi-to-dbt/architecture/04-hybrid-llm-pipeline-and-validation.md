@@ -125,7 +125,7 @@ When Gates 1-3 fail in `--mode hybrid`, `llm_engine.py` invokes `fix_dbt_errors.
 | `ODI-PRS-003` | `PARSING` | Unresolved ODI Substitution API call (`<%=odiRef...%>`) or `TABLE_FUNCTION` requiring hybrid refinement. |
 | `ODI-GEN-001` | `GENERATION` | Unsupported non-SQL Knowledge Module / Procedure (`JYTHON`, `GROOVY`, `OS`, BeanShell). |
 | `ODI-GEN-002` | `GENERATION` | Non-grouped `AGGREGATE` pass-through attribute ambiguity (requires explicit aggregation in `overrides.yml`). |
-| `ODI-GEN-003` | `GENERATION` | Complex `IKM` SCD1+SCD2 hybrid or custom KM override escalated to the LLM gateway. |
+| `ODI-GEN-003` | `GENERATION` | An SCD Type 2 target needs the role of its columns in `overrides.yml` `scd2_targets`. |
 | `ODI-GEN-004` | `GENERATION` | Multi-match `LOOKUP` (`MULTIPLE_MATCH_ROWS=ANY`) non-deterministic row-drift hazard (requires tie-breaker in `overrides.yml`). |
 | `ODI-GEN-005` | `GENERATION` | Shared Oracle `SEQUENCE` (`NEXTVAL`) cross-pipeline surrogate key hazard (requires deterministic surrogate key or sequence strategy). |
 | `ODI-GEN-006` | `GENERATION` | Incremental `IKM` (`Merge`/`Incremental Update`/`Append`) missing `unique_key` or incremental watermark predicate. |

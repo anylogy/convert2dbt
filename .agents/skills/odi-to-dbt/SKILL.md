@@ -235,7 +235,7 @@ Look up any other code in [references/diagnostic-codes.md](references/diagnostic
 | :--- | :--- | :--- |
 | `ODI-ING-005` / `006` | Package with zero or several mappings, or an incomplete Plain Export | A SmartExport of each mapping or single-mapping package |
 | `ODI-GEN-002` | AGGREGATE attribute that is neither grouped nor aggregated | Its aggregate expression (`aggregate_overrides`) |
-| `ODI-GEN-003` | SCD IKM; the snapshot history layout differs from ODI | A review of the snapshot draft |
+| `ODI-GEN-003` | SCD IKM; the snapshot history layout differs from ODI | The role of each column (`scd2_targets`) |
 | `ODI-GEN-004` | LOOKUP that may match several rows | A tie-breaker `ORDER BY` (`lookup_tiebreakers`) |
 | `ODI-GEN-005` | Oracle sequence surrogate key | Hash surrogate key or database sequence |
 | `ODI-GEN-006` | Incremental merge without a key | The merge key (`unique_key_overrides`) |

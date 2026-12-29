@@ -97,7 +97,7 @@ class AttributeIR(BaseModel):
     nullable: bool = True
     is_pk: bool = False
     is_uk: bool = False
-    scd_behavior: str | None = None  # SURROGATE_KEY | NATURAL_KEY | OVERWRITE_ON_CHANGE | ADD_ROW_ON_CHANGE | CURRENT_RECORD_FLAG | START_TIMESTAMP | END_TIMESTAMP
+    scd_behavior: str | None = None  # ScdColType as exported: SK | NK | IR | CR | ST | ET (see analyze/scd2.py)
     expression: str | None = None
     parsed_expression: str | None = None
     expr_refs: dict[str, str] = Field(default_factory=dict)  # RefKey ("R0") -> upstream "comp.attr"

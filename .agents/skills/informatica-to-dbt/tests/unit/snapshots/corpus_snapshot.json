@@ -776,7 +776,7 @@
               "diagnostics": {
                 "INF-GEN-001:WARNING": 5,
                 "INF-GEN-004:WARNING": 1,
-                "INF-GEN-006:ERROR": 4
+                "INF-GEN-006:ERROR": 5
               },
               "status": "PARTIAL"
             }
@@ -805,7 +805,7 @@
               "diagnostics": {
                 "INF-GEN-001:WARNING": 5,
                 "INF-GEN-004:WARNING": 1,
-                "INF-GEN-006:ERROR": 4
+                "INF-GEN-006:ERROR": 5
               },
               "status": "PARTIAL"
             }

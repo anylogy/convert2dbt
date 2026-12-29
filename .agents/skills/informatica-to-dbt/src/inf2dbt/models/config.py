@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from inf2dbt.core.scd2 import Scd2Target
 from inf2dbt.models.ir import MappletIR
 from inf2dbt.models.proposal import Materialization, ModelLayer
 
@@ -47,6 +48,12 @@ def row_order_key(folder: str, mapping: str, instance: str) -> str:
     return f"{folder}/{mapping}/{instance}"
 
 
+class Scd2Entry(Scd2Target):
+    """An ``scd2_targets`` entry, recorded on the target instance that inserts new versions."""
+
+    replaced_instances: list[str] = Field(default_factory=list)
+
+
 class LlmGatewayConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -79,6 +86,7 @@ class OverridesConfig(BaseModel):
     command_overrides: dict[str, str] = Field(default_factory=dict)
     row_order: dict[str, list[str]] = Field(default_factory=dict)
     fixed_width_sources: list[str] = Field(default_factory=list)
+    scd2_targets: dict[str, Scd2Entry | Literal[False]] = Field(default_factory=dict)
     run_id_var: str | None = None
 
     @field_validator("fixed_width_sources")
@@ -90,6 +98,19 @@ class OverridesConfig(BaseModel):
                 raise ValueError(f"fixed_width_sources needs '<FOLDER>/<source>', got {key!r}")
         if len(set(value)) != len(value):
             raise ValueError("fixed_width_sources lists a source twice")
+        return value
+
+    @field_validator("scd2_targets")
+    @classmethod
+    def _validate_scd2_targets(
+        cls, value: dict[str, Scd2Entry | Literal[False]]
+    ) -> dict[str, Scd2Entry | Literal[False]]:
+        for key in value:
+            parts = key.split("/")
+            if len(parts) != 3 or not all(part.strip() for part in parts):
+                raise ValueError(
+                    f"scd2_targets keys must be '<FOLDER>/<mapping>/<target instance>', got {key!r}"
+                )
         return value
 
     @field_validator("row_order")

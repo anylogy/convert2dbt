@@ -295,6 +295,7 @@ def validate_override_usage(
         "cdc_watermark_overrides",
         "unmapped_column_overrides",
         "type_overrides",
+        "scd2_targets",
     ):
         raw_map = _field_value(overrides, section, None)
         if not isinstance(raw_map, Mapping):

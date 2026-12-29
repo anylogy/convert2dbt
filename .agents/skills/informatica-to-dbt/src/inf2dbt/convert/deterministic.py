@@ -14,6 +14,13 @@ from typing import Any, Literal
 from inf2dbt.analyze.fixed_width import LayoutError, external_table_ddl, landed_sources
 from inf2dbt.analyze.graph import MappingGraph, detect_stateful_local_variables
 from inf2dbt.analyze.lookup_seeds import assess_flatfile_lookup, render_seed_csv_header
+from inf2dbt.analyze.scd2 import (
+    EMPTY_LOOKUP_ATTR,
+    is_scd2_input,
+    scd2_entry,
+    scd2_key,
+    table_ports,
+)
 from inf2dbt.convert.cosmos_emitter import hop_pipeline_name
 from inf2dbt.convert.dbt_emitter import (
     attach_provenance_header,
@@ -86,6 +93,7 @@ from inf2dbt.convert.typeflow import (
 from inf2dbt.convert.update_flags import replace_dd_constants, trace_update_strategy_flags
 from inf2dbt.core import escaping
 from inf2dbt.core.naming import NameRegistry, stable_stem
+from inf2dbt.core.scd2 import HISTORY_TAG, INPUT_TAG, history_projections, review_note
 from inf2dbt.ingest.attribute_accounting import unaccounted_attributes
 from inf2dbt.ingest.session_overrides import (
     PrePostSqlItem,
@@ -873,7 +881,7 @@ def _resolve_write_mode(
             ],
         )
 
-    if update_override:
+    if update_override and not is_scd2_input(target_node):
         return WriteMode(
             proposed_materialization,
             blockers=[
@@ -1077,6 +1085,22 @@ def _resolve_write_mode(
             blockers=[
                 "update-only Update Strategy (DD_UPDATE) changes rows of an existing table; "
                 "dbt would create and own the table instead."
+            ],
+        )
+
+    if is_scd2_input(target_node):
+        if flags == {"INSERT"} and truncate_raw != "YES":
+            return WriteMode("table", notes=["SCD Type 2 input for a dbt snapshot -> table"])
+        reason = (
+            "is truncated before each load, so it keeps no history"
+            if truncate_raw == "YES"
+            else f"does not only insert rows (flags {sorted(flags)}); record the instance that "
+            "inserts new versions"
+        )
+        return WriteMode(
+            proposed_materialization,
+            blockers=[
+                f"target '{target_node.instance_name}' is recorded in scd2_targets but {reason}."
             ],
         )
 
@@ -2920,6 +2944,11 @@ def _lower_lookup_node(
     lkp_override = get_attr_ci(attrs, "Lookup Sql Override")
     lkp_filter = get_attr_ci(attrs, "Lookup Source Filter")
     match_policy = get_attr_ci(attrs, "Lookup policy on multiple match") or "Use Any Value"
+    reads_nothing = bool(node.attributes.get(EMPTY_LOOKUP_ATTR))
+    if reads_nothing:
+        # A lookup on an SCD Type 2 target: the snapshot compares with the stored versions.
+        lkp_override = lkp_filter = ""
+        match_policy = "Use Any Value"
     policy_lower = match_policy.lower()
     cached = (get_attr_ci(attrs, "Lookup caching enabled") or "YES").upper() != "NO"
     dynamic = (get_attr_ci(attrs, "Dynamic Lookup Cache") or "NO").upper() == "YES"
@@ -2983,7 +3012,12 @@ def _lower_lookup_node(
         "use all values",
     ):
         _block(f"uses unrecognized multiple-match policy {match_policy!r}.")
-    if not ff_lkp.is_flat_file and not lkp_override and table_key in (own_targets or set()):
+    if (
+        not ff_lkp.is_flat_file
+        and not lkp_override
+        and not reads_nothing
+        and table_key in (own_targets or set())
+    ):
         _block(f"reads '{lkp_table}', which this mapping also loads (self lookup).")
 
     ctes: list[CteBlock] = []
@@ -3040,6 +3074,18 @@ def _lower_lookup_node(
             used_lkp_cols |= {c.lower() for c in override_cols}
         hit_col = _unique_internal_col("lkp_hit__", used_lkp_cols)
         lkp_base_sql = f"select lkp_ov.*, 1 as {hit_col}\nfrom (\n{ov_res.sql}\n) lkp_ov"
+    elif reads_nothing:
+        hit_col = _unique_internal_col("lkp_hit__", used_lkp_cols)
+        null_cols = [
+            f"cast(null as {sql_type}) as {_sql_ident(p.name)}"
+            if (sql_type := _contract_type(p, dialect, {}))
+            else f"null as {_sql_ident(p.name)}"
+            for p in lkp_ports
+        ]
+        from_dual = "\nfrom dual" if dialect == "oracle" else ""
+        lkp_base_sql = (
+            f"select {', '.join([*null_cols, f'1 as {hit_col}'])}{from_dual}\nwhere 1 = 0"
+        )
     else:
         hit_col = _unique_internal_col("lkp_hit__", used_lkp_cols)
         built_model = (built_relations or {}).get(table_key)
@@ -7682,7 +7728,9 @@ class DeterministicConversionEngine:
                 )
             )
 
-        mart_models = [pm for pm in my_models if pm.layer == "marts"]
+        mart_models = [
+            pm for pm in my_models if pm.layer == "marts" and HISTORY_TAG not in pm.tags
+        ]
         primary_int_pm = next(
             (
                 pm
@@ -7903,6 +7951,8 @@ class DeterministicConversionEngine:
 
         mart_schema_entries: dict[Path, list[dict[str, Any]]] = {}
         for pm in my_models:
+            if HISTORY_TAG in pm.tags:
+                continue
             if pm.layer != "marts":
                 continue
             tgt_node = (
@@ -8021,7 +8071,35 @@ class DeterministicConversionEngine:
                 if tgt_node
                 else []
             )
-            unique_key = pk_cols[0] if len(pk_cols) == 1 else (pk_cols or "id")
+            unique_key: str | list[str] = pk_cols[0] if len(pk_cols) == 1 else pk_cols
+            check_cols: list[str] = []
+            entry = (
+                scd2_entry(project_config.overrides, mapping_ir, tgt_node) if tgt_node else None
+            )
+            if entry is not None and tgt_node is not None:
+                check_cols = [_sql_ident(c) for c in entry.tracked]
+                diagnostics.append(
+                    ConversionDiagnostic.from_code(
+                        "INF-GEN-026",
+                        source_artifact=mapping_ir.artifact_id,
+                        node_name=tgt_node.instance_name,
+                        message=(
+                            f"SCD Type 2 table '{tgt_node.transformation_name}' is built from the "
+                            f"dbt snapshot '{pm.model_name}'. {review_note(entry)}"
+                        ),
+                    )
+                )
+            else:
+                key = scd2_key(mapping_ir, tgt_node) if tgt_node else pm.model_name
+                diagnostics.append(
+                    _blocker(
+                        mapping_ir,
+                        pm.target_instance or pm.model_name,
+                        "looks like an SCD Type 2 table. Record the role of its columns in "
+                        f"overrides.yml scd2_targets under {key!r}, or record false there when it "
+                        "keeps no history.",
+                    )
+                )
             snapshot_name = pm.model_name
             if not _PLAIN_IDENT_RE.fullmatch(snapshot_name):
                 diagnostics.append(
@@ -8036,6 +8114,7 @@ class DeterministicConversionEngine:
                 "snapshot_model.sql.j2",
                 snapshot_name=snapshot_name,
                 unique_key=unique_key,
+                check_cols=check_cols,
                 upstream_model=pm.upstream_refs[0] if pm.upstream_refs else pm.model_name,
             )
             content = attach_provenance_header(
@@ -8053,6 +8132,64 @@ class DeterministicConversionEngine:
                     content=content,
                     file_kind="snapshot",
                 )
+            )
+
+        for pm in my_models:
+            tgt_node = nodes_by_inst.get(pm.target_instance or "")
+            if HISTORY_TAG not in pm.tags or tgt_node is None or not is_scd2_input(tgt_node):
+                continue
+            entry = scd2_entry(project_config.overrides, mapping_ir, tgt_node)
+            if entry is None:
+                continue
+            columns = table_ports(tgt_node)
+            types = {
+                p.name.lower(): _contract_type(
+                    p, dialect, project_config.overrides.datatype_overrides
+                )
+                for p in columns
+            }
+            emitted.append(
+                EmittedFile(
+                    relative_path=pm.relative_path,
+                    content=attach_provenance_header(
+                        pm.relative_path,
+                        render_template(
+                            "scd2_history.sql.j2",
+                            tags=pm.tags,
+                            snapshot_name=pm.upstream_refs[0],
+                            projections=history_projections(
+                                entry, [p.name for p in columns], types, _sql_ident
+                            ),
+                        ),
+                        folder=mapping_ir.folder_name,
+                        workflow=proposal.workflow_name,
+                        mapping=mapping_ir.mapping_name,
+                        engine=self.name,
+                        source_sha256=mapping_ir.source_sha256,
+                    ),
+                    file_kind="sql_model",
+                )
+            )
+            if entry.surrogate_key:
+                types[entry.surrogate_key.lower()] = None
+            history_yml = pm.relative_path.parent / f"_{pm.relative_path.parent.name}__models.yml"
+            mart_schema_entries.setdefault(history_yml, []).append(
+                {
+                    "name": pm.model_name,
+                    "description": (
+                        f"SCD Type 2 history of {tgt_node.transformation_name}, migrated from "
+                        f"{mapping_ir.folder_name}/{mapping_ir.mapping_name}."
+                    ),
+                    "enforce_contract": False,
+                    "columns": [
+                        {
+                            "name": _sql_ident(p.name),
+                            "data_type": types[p.name.lower()],
+                            "tests": [],
+                        }
+                        for p in columns
+                    ],
+                }
             )
 
         router_default_plan = find_router_default_targets(mapping_ir, mart_models)
@@ -8857,7 +8994,7 @@ def built_relation_index(
     index: dict[str, str] = {}
     for prop in proposals:
         for pm in prop.models:
-            if not pm.target_instance:
+            if not pm.target_instance or INPUT_TAG in pm.tags or pm.layer == "snapshots":
                 continue
             mapping = by_name.get((prop.folder_name, pm.source_mapping))
             node = next(

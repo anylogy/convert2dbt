@@ -63,7 +63,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-DAG-003` | ERROR | A shared staging or reusable-mapping model would be built by the DAGs of two mappings (it is not a view over sources that the shared staging DAG builds once, nor ephemeral); two DAGs must not build the same table, so each of these DAGs fails closed. |
 | `ODI-GEN-001` | ERROR | Unsupported non-SQL Knowledge Module or Procedure (JYTHON, GROOVY, OS, BeanShell). |
 | `ODI-GEN-002` | ERROR | Non-grouped AGGREGATE pass-through attribute ambiguity (requires explicit aggregation in overrides.yml). |
-| `ODI-GEN-003` | ERROR | Complex IKM SCD1+SCD2 hybrid or custom KM override escalated to the LLM gateway. |
+| `ODI-GEN-003` | ERROR | An SCD Type 2 target needs the role of its columns in overrides.yml scd2_targets. |
 | `ODI-GEN-004` | ERROR | Multi-match LOOKUP (ANY) non-deterministic row-drift hazard (requires tie-breaker in overrides.yml). |
 | `ODI-GEN-005` | ERROR | Shared Oracle SEQUENCE (NEXTVAL) cross-pipeline surrogate key hazard. |
 | `ODI-GEN-006` | ERROR | Incremental IKM missing unique_key, missing CDC watermark predicate, or using unsupported load options (for example INSERT=false or non-boolean flags). |
@@ -75,6 +75,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `ODI-GEN-012` | ERROR | One dbt var has different values in different mappings. |
 | `ODI-GEN-013` | ERROR | Vendored dbt packages are missing or declare dbt Hub dependencies; dbt deps would need internet access. |
 | `ODI-GEN-014` | WARNING | Orphaned generator-owned file remains in the dbt project directory and is no longer produced by any active mapping or proposal. |
+| `ODI-GEN-015` | WARNING | An SCD Type 2 table is built from a dbt snapshot, as recorded in overrides.yml scd2_targets; load the existing history before the first run. |
 | `ODI-SED-001` | INFO | Delimited FILE lookup datastore scaffolded as a dbt seed under seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed. |
 | `ODI-SED-002` | ERROR | FILE datastore cannot be scaffolded as a dbt seed (fixed-width, VSAM, non-lookup usage, target FILE, non-SQL KM, unsupported delimiter/format, or missing attributes); route to OFFLOAD_ETL or review. |
 | `ODI-SED-003` | INFO | Existing user-supplied seed CSV preserved without overwriting. |

@@ -61,6 +61,7 @@ What to do about the codes that need a person is in SKILL.md, under 'Stop and As
 | `INF-GEN-023` | ERROR | A mapping runs in several sessions with conflicting overrides; select one session. |
 | `INF-GEN-024` | WARNING | A transformation uses the row order recorded in overrides.yml row_order; its ports must be unique per input row. |
 | `INF-GEN-025` | WARNING | A model reads a fixed-width file listed in overrides.yml fixed_width_sources; create the relation from landing/ before the first run. A number that does not match its picture becomes NULL. |
+| `INF-GEN-026` | WARNING | An SCD Type 2 table is built from a dbt snapshot, as recorded in overrides.yml scd2_targets; load the existing history before the first run. |
 | `INF-SED-001` | INFO | Delimited flat-file Lookup scaffolded as a dbt seed under seeds/<folder>/lkp_<name>.csv; populate the CSV before running dbt seed. |
 | `INF-SED-002` | ERROR | Flat-file Lookup cannot be scaffolded as a dbt seed (fixed-width, VSAM, SQL override, indirect file list, unsupported delimiter/format, or missing ports); route to OFFLOAD_ETL or review. |
 | `INF-SED-003` | INFO | Existing user-supplied seed CSV preserved without overwriting. |

@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from odi2dbt.core.scd2 import Scd2Target
 from odi2dbt.core.strict_yaml import load_yaml_strict, normalize_dialect
 
 _DBT_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -80,6 +81,7 @@ class OverridesConfig(BaseModel):
     unique_key_overrides: dict[str, list[str]] = Field(default_factory=dict)
     unmapped_column_overrides: dict[str, dict[str, str]] = Field(default_factory=dict)
     type_overrides: dict[str, dict[str, str]] = Field(default_factory=dict)
+    scd2_targets: dict[str, Scd2Target] = Field(default_factory=dict)
     flow_control_acknowledged: list[str] = Field(default_factory=list)
     run_id_var: str | None = None
 
