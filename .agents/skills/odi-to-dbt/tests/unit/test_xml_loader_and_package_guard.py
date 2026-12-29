@@ -34,29 +34,32 @@ def test_reusable_mapping_accepted(odi_fixtures_dir: Path) -> None:
     assert guard.export_kind == "REUSABLE_MAPPING"
 
 
-def test_multi_mapping_package_bundle_rejected_with_odi_ing_005(odi_fixtures_dir: Path) -> None:
+def test_package_with_extra_mappings_is_accepted(odi_fixtures_dir: Path) -> None:
     doc = load_odi_xml(odi_fixtures_dir / "odi_pkg_multi_mapping.xml")
     guard = validate_odi_document(doc)
-    assert guard.accepted is False
-    assert guard.export_kind == "REJECTED"
-    assert [d.code for d in guard.diagnostics] == ["ODI-ING-005"]
-    assert "3 non-reusable" in guard.diagnostics[0].message
+    assert guard.accepted is True
+    assert guard.export_kind == "SINGLE_MAPPING_PACKAGE"
+    assert guard.diagnostics == []
 
 
-def test_multi_step_package_adwc_rejected_with_odi_ing_005(odi_fixtures_dir: Path) -> None:
+def test_package_with_several_mapping_steps_is_accepted(odi_fixtures_dir: Path) -> None:
     doc = load_odi_xml(odi_fixtures_dir / "odi_adwc_sample.xml")
     guard = validate_odi_document(doc)
-    assert guard.accepted is False
-    assert [d.code for d in guard.diagnostics] == ["ODI-ING-005"]
-    assert "5 mapping steps" in guard.diagnostics[0].message
+    assert guard.accepted is True
+    assert guard.export_kind == "MULTI_MAPPING_PACKAGE"
+    assert guard.diagnostics == []
 
 
-def test_multi_package_export_bdc_rejected_with_odi_ing_005(odi_fixtures_dir: Path) -> None:
+def test_multi_package_export_rejects_only_the_package_with_a_procedure(odi_fixtures_dir: Path) -> None:
     doc = load_odi_xml(odi_fixtures_dir / "odi_etl_offload_bdc.xml")
     guard = validate_odi_document(doc)
-    assert guard.accepted is False
-    assert [d.code for d in guard.diagnostics] == ["ODI-ING-005"]
-    assert "2 SnpPackage" in guard.diagnostics[0].message
+    assert guard.accepted is True
+    assert guard.export_kind == "MULTI_PACKAGE"
+    assert guard.rejected_package_ids == {"1"}
+    assert [d.code for d in guard.diagnostics] == ["ODI-ING-016"]
+    message = guard.diagnostics[0].message
+    assert "'PRC Create Oracle Source Tables' has type 'T'" in message
+    assert "Mappings left out with this package: MAP Load Customer Source Table" in message
 
 
 def test_plain_export_rejected_with_odi_ing_006(odi_fixtures_dir: Path) -> None:

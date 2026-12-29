@@ -29,7 +29,8 @@ from odi2dbt.models.ir import (
     MappingIR,
     PackageIR,
     mapping_package_key,
-    package_mapping_key,
+    package_mapping_keys,
+    package_step_key,
 )
 
 CompletenessStatus = Literal["COMPLETE", "HAS_ORPHANS", "INCOMPLETE"]
@@ -566,6 +567,95 @@ def _sorted_counts(counter: Counter[str]) -> dict[str, int]:
     return dict(sorted(counter.items(), key=lambda item: (-item[1], item[0])))
 
 
+def _missing_package_mappings(pkg: PackageIR, mapping_keys: set[tuple[str, str]]) -> list[str]:
+    """Labels of the mappings that ``pkg`` runs and the corpus does not hold."""
+    if not pkg.multi_mapping:
+        if package_mapping_keys(pkg)[0] in mapping_keys:
+            return []
+        return [f"{pkg.mapping_folder_name or pkg.folder_name or 'DEFAULT'}/{pkg.mapping_name}"]
+    labels = [
+        f"{s.mapping_folder_name or pkg.folder_name or 'DEFAULT'}/{s.mapping_name or s.name}"
+        for s in pkg.steps
+        if s.step_type == "MAPPING" and package_step_key(pkg, s) not in mapping_keys
+    ]
+    return list(dict.fromkeys(labels))
+
+
+def _tables_read(mapping: MappingIR, rm_index: ReusableMappingIndex) -> set[tuple[str, str]]:
+    """(model, table) of every source of ``mapping``, also inside the reusable mappings it calls."""
+    found: set[tuple[str, str]] = set()
+    seen: set[str] = set()
+    stack = [mapping]
+    while stack:
+        current = stack.pop()
+        found |= {_table_key(c) for c in current.source_components}
+        for comp in current.components:
+            if not is_reusable_component(comp):
+                continue
+            called = rm_index.resolve(comp, caller_mapping=current).mapping
+            if called is not None and called.artifact_id not in seen:
+                seen.add(called.artifact_id)
+                stack.append(called)
+    return found
+
+
+def _table_key(comp: ComponentIR) -> tuple[str, str]:
+    return ((comp.model_name or "").strip().upper(), (comp.table_name or comp.name).strip().upper())
+
+
+def _package_handoff_diagnostics(
+    pkg: PackageIR,
+    mappings_by_key: Mapping[tuple[str, str], MappingIR],
+    rm_index: ReusableMappingIndex,
+) -> list[ConversionDiagnostic]:
+    """ODI-ASM-013 for each mapping that reads a table which an earlier step of ``pkg`` loads."""
+    if not pkg.multi_mapping:
+        return []
+    nexts = {s.step_id: [n for n in (s.ok_next_step, s.ko_next_step) if n] for s in pkg.steps}
+    loaded_before: dict[tuple[str, str], dict[tuple[str, str], str]] = {}
+    for step in pkg.steps:
+        loader = mappings_by_key.get(package_step_key(pkg, step))
+        if step.step_type != "MAPPING" or loader is None:
+            continue
+        tables = {_table_key(c) for c in loader.target_components}
+        later: set[str] = set()
+        stack = list(nexts[step.step_id])
+        while stack:
+            sid = stack.pop()
+            if sid not in later:
+                later.add(sid)
+                stack.extend(nexts.get(sid, []))
+        for reader in pkg.steps:
+            if reader.step_type == "MAPPING" and reader.step_id in later:
+                bucket = loaded_before.setdefault(package_step_key(pkg, reader), {})
+                for table in tables:
+                    bucket.setdefault(table, loader.mapping_name)
+    out: list[ConversionDiagnostic] = []
+    for key, loaded in loaded_before.items():
+        reader_mapping = mappings_by_key.get(key)
+        if reader_mapping is None:
+            continue
+        shared = sorted(_tables_read(reader_mapping, rm_index) & set(loaded))
+        if not shared:
+            continue
+        shown = ", ".join(f"{'.'.join(filter(None, t))} (loaded by '{loaded[t]}')" for t in shared)
+        out.append(
+            ConversionDiagnostic.from_code(
+                "ODI-ASM-013",
+                source_artifact=reader_mapping.artifact_id,
+                component_name=pkg.package_name,
+                message=(
+                    f"Mapping '{reader_mapping.mapping_name}' reads tables that earlier steps of "
+                    f"package '{pkg.package_name}' load: {shown}. Its dbt models read them as "
+                    "sources, in the schema that ODI loads. Build the earlier models into that "
+                    "schema, or point the sources at the dbt schema; otherwise this mapping reads "
+                    "rows that dbt did not write."
+                ),
+            )
+        )
+    return out
+
+
 def assess_corpus(
     mappings: Sequence[MappingIR],
     *,
@@ -577,7 +667,7 @@ def assess_corpus(
     records = [assess_mapping(m, reusable_mappings=reusable_mappings) for m in mappings]
     all_diags: list[ConversionDiagnostic] = [d for r in records for d in r.diagnostics]
 
-    pkg_keys = {package_mapping_key(p) for p in packages}
+    pkg_keys = {key for p in packages for key in package_mapping_keys(p)}
     mapping_keys = {mapping_package_key(m) for m in mappings if not m.is_reusable}
 
     standalone_orphans: list[str] = []
@@ -622,10 +712,8 @@ def assess_corpus(
     missing_references: list[MissingCorpusReference] = []
     missing_package_mappings_count = 0
     for pkg in packages:
-        if package_mapping_key(pkg) not in mapping_keys:
+        for target_label in _missing_package_mappings(pkg, mapping_keys):
             missing_package_mappings_count += 1
-            target_folder = pkg.mapping_folder_name or pkg.folder_name or "DEFAULT"
-            target_label = f"{target_folder}/{pkg.mapping_name}"
             missing_references.append(
                 MissingCorpusReference(
                     source_artifact=pkg.artifact_id,
@@ -643,6 +731,10 @@ def assess_corpus(
                     ),
                 )
             )
+
+    mappings_by_key = {mapping_package_key(m): m for m in mappings}
+    for pkg in packages:
+        all_diags.extend(_package_handoff_diagnostics(pkg, mappings_by_key, rm_index))
 
     missing_reusable_references_count = 0
     for caller in (*mappings, *reusable_mappings):

@@ -10,6 +10,8 @@ Package step semantics carried into the generated DAG:
   (``_evaluate_odi_step_gate``) that inspects upstream step outcomes and skips the target
   unless a matching OK/KO edge fired, paired with a final status watcher that fails the run
   if the fail-closed guard failed or any step without a KO handler failed.
+* A package with several mapping steps has a DAG of its own (``package_dag.py``) that starts the
+  DAG of each mapping; the mapping DAGs built here then have no package steps.
 * Invalid package graphs (missing ``PackageIR`` when auxiliary steps exist, unsupported step
   types, missing/multiple mapping steps, unknown targets, cycles, or unreachable steps) emit
   ``ODI-DAG-001`` and fail closed via ``odi_fail_closed_guard``.
@@ -119,8 +121,9 @@ def numeric_run_id_airflow_expr(var_name: str) -> str:
     Precedence at Airflow task render time:
     1. Explicit numeric override supplied in ``dag_run.conf[var_name]`` (for example from
        Control-M, a sequence task, or dual-run reconciliation).
-    2. Airflow's metadata DB integer ``dag_run.id`` (monotonic and unique per DAG run).
-    3. Unix timestamp seconds from ``logical_date`` when ``dag_run.id`` is absent.
+    2. Unix timestamp seconds of ``dag_run.run_after``, which Airflow 3 sets for every run and
+       keeps on a retry. ``logical_date`` can be empty, and tasks do not get the integer
+       ``dag_run.id``. Without a DAG run the template fails instead of using a made-up id.
     """
     cleaned = var_name.strip()
     if not cleaned or not _DBT_VAR_NAME_RE.match(cleaned):
@@ -131,9 +134,8 @@ def numeric_run_id_airflow_expr(var_name: str) -> str:
     return (
         "{{ "
         f"dag_run.conf.get('{cleaned}') "
-        f"if dag_run and dag_run.conf and dag_run.conf.get('{cleaned}') is not none "
-        "else (dag_run.id if dag_run and dag_run.id is not none "
-        "else (logical_date.timestamp() | int if logical_date else 0))"
+        f"if dag_run.conf and dag_run.conf.get('{cleaned}') is not none "
+        "else dag_run.run_after.timestamp() | int"
         " }}"
     )
 
@@ -270,7 +272,27 @@ def _validate_package_steps(
     package: PackageIR,
     mapping_ir: MappingIR,
 ) -> tuple[list[str], PackageStepIR | None]:
-    """Validate PackageIR step flow; return (problem_messages, mapping_step_or_none)."""
+    """Validate the steps of a single-mapping package; return (problems, mapping step or None)."""
+    problems = _step_problems(package)
+    mapping_steps = [s for s in package.steps if s.step_type == "MAPPING"]
+    mapping_step: PackageStepIR | None = None
+    if len(mapping_steps) != 1:
+        problems.append(
+            f"package '{package.package_name}' has {len(mapping_steps)} MAPPING step(s); "
+            "expected exactly 1"
+        )
+    else:
+        mapping_step = mapping_steps[0]
+        if mapping_step.mapping_name and mapping_step.mapping_name != mapping_ir.mapping_name:
+            problems.append(
+                f"package '{package.package_name}' MAPPING step '{mapping_step.name}' "
+                f"targets '{mapping_step.mapping_name}', not '{mapping_ir.mapping_name}'"
+            )
+    return problems + _flow_problems(package), mapping_step
+
+
+def _step_problems(package: PackageIR) -> list[str]:
+    """Repeated step ids and step types that have no Airflow task."""
     problems: list[str] = []
     by_id: dict[str, PackageStepIR] = {}
     for step in package.steps:
@@ -286,21 +308,15 @@ def _validate_package_steps(
             "(only MAPPING and VARIABLE steps are supported)"
         )
 
-    mapping_steps = [s for s in package.steps if s.step_type == "MAPPING"]
-    mapping_step: PackageStepIR | None = None
-    if len(mapping_steps) != 1:
-        problems.append(
-            f"package '{package.package_name}' has {len(mapping_steps)} MAPPING step(s); "
-            "expected exactly 1"
-        )
-    else:
-        mapping_step = mapping_steps[0]
-        if mapping_step.mapping_name and mapping_step.mapping_name != mapping_ir.mapping_name:
-            problems.append(
-                f"package '{package.package_name}' MAPPING step '{mapping_step.name}' "
-                f"targets '{mapping_step.mapping_name}', not '{mapping_ir.mapping_name}'"
-            )
+    return problems
 
+
+def _flow_problems(package: PackageIR) -> list[str]:
+    """Unknown targets, loops and unreachable steps in the OkNextStep/KoNextStep flow."""
+    problems: list[str] = []
+    by_id: dict[str, PackageStepIR] = {}
+    for step in package.steps:
+        by_id.setdefault(step.step_id, step)
     adj: dict[str, list[str]] = {sid: [] for sid in by_id}
     targeted: set[str] = set()
     for step in package.steps:
@@ -366,7 +382,61 @@ def _validate_package_steps(
                     f"{', '.join(unreachable)}"
                 )
 
-    return problems, mapping_step
+    return problems
+
+
+def _wire_steps(
+    steps: Sequence[PackageStepIR],
+    names: _UniqueNames,
+    entry_vars: dict[str, list[str]],
+    exit_var: dict[str, str],
+    task_id_by_step: dict[str, str],
+) -> tuple[list[tuple[str, str]], list[dict[str, Any]]]:
+    """Return the (edges, gates) that run ``steps`` in OkNextStep/KoNextStep order."""
+    edges: list[tuple[str, str]] = []
+    gates: list[dict[str, Any]] = []
+    incoming: dict[str, list[tuple[str, str]]] = {s.step_id: [] for s in steps}
+    for step in steps:
+        if step.ok_next_step:
+            incoming[step.ok_next_step].append((step.step_id, "OK"))
+        if step.ko_next_step:
+            incoming[step.ko_next_step].append((step.step_id, "KO"))
+
+    for step in steps:
+        inc = incoming[step.step_id]
+        if not inc:
+            continue
+        if len(inc) == 1 and inc[0][1] == "OK":
+            for ev in entry_vars[step.step_id]:
+                edges.append((exit_var[inc[0][0]], ev))
+            continue
+        gate_id = names.unique_id(f"{task_id_by_step[step.step_id]}__step_gate")
+        gate_var = names.unique_var(f"t_{gate_id}")
+        gates.append(
+            {
+                "var_name": gate_var,
+                "task_id": gate_id,
+                # op_kwargs is an Airflow templated field: airflow_literal.
+                "target_literal": escaping.airflow_literal(_one_line(step.name)),
+                "incoming_literal": escaping.airflow_literal(
+                    [{"step_id": sid, "branch": br} for sid, br in inc]
+                ),
+            }
+        )
+        for src_id in dict.fromkeys(sid for sid, _ in inc):
+            edges.append((exit_var[src_id], gate_var))
+        for ev in entry_vars[step.step_id]:
+            edges.append((gate_var, ev))
+    return edges, gates
+
+
+def mapping_dag_id(proposal: HierarchyProposal) -> str:
+    """Id of the DAG that runs the models of ``proposal``."""
+    return f"odi_{_selector_name(proposal)}"
+
+
+def _selector_name(proposal: HierarchyProposal) -> str:
+    return proposal.selectors[0].name if proposal.selectors else slugify(proposal.mapping_name)
 
 
 def _plan_odi_dag(
@@ -377,10 +447,10 @@ def _plan_odi_dag(
     conversion_status: str | None = None,
     diagnostics: Sequence[ConversionDiagnostic] = (),
 ) -> _OdiDagPlan:
-    selector_name = (
-        proposal.selectors[0].name if proposal.selectors else slugify(mapping_ir.mapping_name)
-    )
-    dag_id = f"odi_{selector_name}"
+    if package is not None and package.multi_mapping:
+        package = None  # its steps are in the package DAG (package_dag.py), not in this one
+    selector_name = _selector_name(proposal)
+    dag_id = mapping_dag_id(proposal)
     dbt_group_id = f"dbt_{selector_name}"
     slice_models, slice_reads = dbt_group_slice(proposal)
     gate = "shared_staging_gate" if slice_reads else None
@@ -507,39 +577,10 @@ def _plan_odi_dag(
                     task_id_by_step[step.step_id] = tid
                     step_task_refs[step.step_id] = {"tasks": [tid], "groups": []}
 
-            incoming: dict[str, list[tuple[str, str]]] = {s.step_id: [] for s in package.steps}
-            for step in package.steps:
-                if step.ok_next_step:
-                    incoming[step.ok_next_step].append((step.step_id, "OK"))
-                if step.ko_next_step:
-                    incoming[step.ko_next_step].append((step.step_id, "KO"))
-
-            for step in package.steps:
-                inc = incoming[step.step_id]
-                if not inc:
-                    continue
-                if len(inc) == 1 and inc[0][1] == "OK":
-                    src_id = inc[0][0]
-                    for ev in entry_vars[step.step_id]:
-                        edges.append((exit_var[src_id], ev))
-                else:
-                    gate_id = names.unique_id(f"{task_id_by_step[step.step_id]}__step_gate")
-                    gate_var = names.unique_var(f"t_{gate_id}")
-                    gates.append(
-                        {
-                            "var_name": gate_var,
-                            "task_id": gate_id,
-                            # op_kwargs is an Airflow templated field: airflow_literal.
-                            "target_literal": escaping.airflow_literal(_one_line(step.name)),
-                            "incoming_literal": escaping.airflow_literal(
-                                [{"step_id": sid, "branch": br} for sid, br in inc]
-                            ),
-                        }
-                    )
-                    for src_id in dict.fromkeys(sid for sid, _ in inc):
-                        edges.append((exit_var[src_id], gate_var))
-                    for ev in entry_vars[step.step_id]:
-                        edges.append((gate_var, ev))
+            step_edges, gates = _wire_steps(
+                package.steps, names, entry_vars, exit_var, task_id_by_step
+            )
+            edges += step_edges
 
             if gates:
                 has_watcher = True
@@ -784,12 +825,23 @@ def build_shared_staging_dag_file(
 
 def _dag_doc_md(proposal: HierarchyProposal, mapping_ir: MappingIR) -> str:
     trig = proposal.trigger
-    unit = f"package `{proposal.package_name}`" if proposal.package_name else f"mapping `{mapping_ir.mapping_name}`"
+    starter = (
+        "An external scheduler (for example BMC Control-M) starts each run through the Airflow API; "
+        "the DAG has no schedule of its own."
+    )
+    if proposal.package_dag_path:
+        unit = f"mapping `{mapping_ir.mapping_name}` of package `{proposal.package_name}`"
+        starter = (
+            f"The package DAG `{PurePosixPath(proposal.package_dag_path).stem}` starts each run, in "
+            "the step order of the package; do not schedule this DAG on its own."
+        )
+    elif proposal.package_name:
+        unit = f"package `{proposal.package_name}`"
+    else:
+        unit = f"mapping `{mapping_ir.mapping_name}`"
     return (
         f"ODI {unit} in folder `{proposal.folder_name}`.\n\n"
-        f"Trigger model (approved in the proposal): `{trig.model}`. An external scheduler (for "
-        "example BMC Control-M) starts each run through the Airflow API; the DAG has no schedule "
-        "of its own.\n\n"
+        f"Trigger model (approved in the proposal): `{trig.model}`. {starter}\n\n"
         f"Legacy schedule: {trig.legacy_schedule}.\n\n"
         f"max_active_runs: {trig.max_active_runs}."
     )

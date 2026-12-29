@@ -397,9 +397,16 @@ def test_corpus_regression_snapshot(odi_fixtures_dir: Path, tmp_path: Path) -> N
 
     for fname, fixture in actual["fixtures"].items():
         for dialect, entry in fixture["dialects"].items():
+            contested = any(
+                "ODI-GEN-008:ERROR" in row["diagnostics"] for row in entry["mappings"].values()
+            )
             for mid, mrow in entry["mappings"].items():
                 if any(code.endswith(":ERROR") for code in mrow["diagnostics"]):
-                    assert mrow["todo_codes"], f"{fname} [{dialect}] {mid}: ERROR without TODO marker"
+                    # Mappings that load the same target contest one model file, so none of
+                    # them writes it and there is no file to hold the marker.
+                    assert mrow["todo_codes"] or contested, (
+                        f"{fname} [{dialect}] {mid}: ERROR without TODO marker"
+                    )
                     assert mrow["dag_fail_closed"], f"{fname} [{dialect}] {mid}: ERROR, runnable DAG"
 
     if os.environ.get(UPDATE_ENV_VAR) == "1":

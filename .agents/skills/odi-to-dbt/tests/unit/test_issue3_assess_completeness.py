@@ -434,7 +434,11 @@ def test_real_odi_fixture_corpus_reports_orphans_and_component_histogram(
         [
             "ingest",
             "--input",
-            str(odi_fixtures_dir),
+            *[  # odi_pkg_single_mapping.xml holds another version of a mapping in the multi export
+                str(p)
+                for p in sorted(odi_fixtures_dir.glob("*.xml"))
+                if p.name != "odi_pkg_single_mapping.xml"
+            ],
             "--out-ir",
             str(ir_dir),
             "--state-db",
@@ -473,22 +477,28 @@ def test_real_odi_fixture_corpus_reports_orphans_and_component_histogram(
 
         cs = parsed["corpus_summary"]
         assert cs["completeness_status"] == "HAS_ORPHANS"
-        assert cs["mappings_count"] == 2
-        assert cs["packaged_mappings_count"] == 1
-        assert cs["standalone_orphan_mappings_count"] == 1
+        assert cs["mappings_count"] == 15
+        assert cs["packaged_mappings_count"] == 9
+        assert cs["standalone_orphan_mappings_count"] == 6
         assert cs["reusable_mappings_count"] == 1
         assert cs["unused_reusable_mappings_count"] == 1
-        assert cs["orphan_mappings_count"] == 2
+        assert cs["orphan_mappings_count"] == 7
         assert cs["missing_references_count"] == 0
         assert parsed["component_types"] == {
-            "DATASTORE": 5,
-            "DATASET": 2,
+            "DATASTORE": 29,
+            "JOIN": 8,
+            "FILE": 6,
+            "EXPRESSION": 5,
+            "AGGREGATE": 3,
+            "DATASET": 3,
+            "DIMENSION": 2,
+            "CUBE": 1,
+            "FILTER": 1,
             "INPUTSIGNATURE": 1,
-            "JOIN": 1,
             "OUTPUTSIGNATURE": 1,
         }
         diag_codes = {d["code"] for d in parsed["diagnostics"]}
-        assert {"ODI-ASM-010", "ODI-ASM-011"}.issubset(diag_codes)
+        assert {"ODI-ASM-010", "ODI-ASM-011", "ODI-ASM-013"}.issubset(diag_codes)
 
 
 def test_empty_corpus_assess_renders_cleanly_in_all_formats(

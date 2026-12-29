@@ -10,7 +10,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
@@ -38,6 +38,7 @@ from odi2dbt.convert.cosmos_emitter import (
     cosmos_dag_diagnostics,
     dag_subpath_from_relpath,
     dbt_group_slice,
+    mapping_dag_id,
 )
 from odi2dbt.convert.dbt_emitter import (
     EmitSummary,
@@ -51,6 +52,7 @@ from odi2dbt.convert.dbt_emitter import (
 from odi2dbt.convert.dbt_packages import install_vendored_packages
 from odi2dbt.convert.egress_guard import EgressBlockedError, sanitize_diagnostic_text
 from odi2dbt.convert.engine import ConversionResult, GeneratedFile
+from odi2dbt.convert.package_dag import build_package_dag_file, package_dag_diagnostics
 from odi2dbt.core import dag_manifests
 from odi2dbt.core.approval import (
     ApprovalRefusedError,
@@ -106,7 +108,7 @@ from odi2dbt.ingest.normalizer import (
 )
 from odi2dbt.models.config import OverridesConfig, ProjectConfig
 from odi2dbt.models.diagnostics import ConversionDiagnostic, ErrorSeverity
-from odi2dbt.models.ir import CorpusManifest, MappingIR, PackageIR
+from odi2dbt.models.ir import CorpusManifest, MappingIR, PackageIR, package_mapping_keys
 from odi2dbt.models.proposal import HierarchyProposal
 from odi2dbt.output.formatter import OutputFormat, format_output
 from odi2dbt.propose.hierarchy_planner import (
@@ -116,6 +118,7 @@ from odi2dbt.propose.hierarchy_planner import (
     collect_known_override_targets,
     mapping_folder_key,
     mapping_package_key,
+    package_dag_path,
     package_mapping_key,
     proposal_filename,
     write_proposal_yaml,
@@ -326,9 +329,100 @@ def _expected_paths_for_proposal(
         expected.add(Path(f"analyses/reconcile/recon_{sn.snapshot_name}.sql"))
     for off in prop.offload_tasks:
         expected.add(Path(off.manifest_path))
-    if include_dag and prop.cosmos_dag_path:
-        expected.add(Path(prop.cosmos_dag_path))
+    if include_dag:
+        expected.update(_dag_paths(prop))
     return expected
+
+
+def _dag_paths(prop: HierarchyProposal) -> list[Path]:
+    """The mapping's DAG file and, for a mapping of a multi-mapping package, the package DAG."""
+    return [Path(p) for p in (prop.cosmos_dag_path, prop.package_dag_path) if p]
+
+
+def _build_package_dags(
+    packages: Sequence[PackageIR],
+    *,
+    converted: Mapping[str, HierarchyProposal],
+    loaded: Sequence[HierarchyProposal],
+    sibling_dir: Path | None,
+    dags_root: Path,
+    separate_dags_dir: bool,
+    run_id_var: str | None,
+) -> tuple[list[tuple[PackageIR, GeneratedFile]], list[ConversionDiagnostic]]:
+    """Build the DAG of each multi-mapping package whose mappings all have a DAG.
+
+    ``converted`` has the proposals converted in this run, by artifact id. A mapping converted
+    earlier counts when its proposal is approved and its DAG file is there. A package with a
+    mapping that has no DAG gets ODI-DAG-004 instead: its DAG would run a part of the package.
+    """
+    files: list[tuple[PackageIR, GeneratedFile]] = []
+    diags: list[ConversionDiagnostic] = []
+    if not packages:
+        return files, diags
+
+    def _key(prop: HierarchyProposal) -> tuple[str, str]:
+        return (prop.folder_name.strip().lower(), prop.mapping_name.strip().lower())
+
+    proposals = {_key(p): p for p in loaded}
+    if sibling_dir is not None:
+        for path in sorted(sibling_dir.glob("*.yml")):
+            try:
+                prop = HierarchyProposal.from_yaml(path)
+            except Exception:  # not a proposal; convert never read it
+                continue
+            proposals.setdefault(_key(prop), prop)
+
+    for package in packages:
+        dag_ids: dict[tuple[str, str], str] = {}
+        missing: list[str] = []
+        skipped = 0
+        for key in package_mapping_keys(package):
+            prop = proposals.get(key)
+            if prop is None:
+                missing.append(f"{key[1]} (no proposal)")
+            elif prop.artifact_id in converted:
+                dag_ids[key] = mapping_dag_id(prop)
+            elif prop.status != "APPROVED":
+                missing.append(f"{prop.mapping_name} (proposal is {prop.status})")
+            elif prop.skip:
+                skipped += 1
+                missing.append(f"{prop.mapping_name} (skipped in its approved proposal)")
+            elif not (
+                dags_root / _dag_out_rel_path(prop, separate_dags_dir=separate_dags_dir)
+            ).is_file():
+                missing.append(f"{prop.mapping_name} (not converted)")
+            else:
+                dag_ids[key] = mapping_dag_id(prop)
+        if missing:
+            if skipped < len(package_mapping_keys(package)):
+                diags.append(
+                    ConversionDiagnostic.from_code(
+                        "ODI-DAG-004",
+                        source_artifact=package.artifact_id,
+                        component_name=package.package_name,
+                        target_path=package_dag_path(package),
+                        message=(
+                            f"The DAG of package '{package.package_name}' is not written: "
+                            f"{len(missing)} of its mappings have no DAG ({', '.join(missing)}). "
+                            "Approve them and run convert again. Until then nothing runs the "
+                            "converted mappings in the order of the package."
+                        ),
+                    )
+                )
+            continue
+        problems = package_dag_diagnostics(package)
+        diags.extend(problems)
+        if problems:
+            continue
+        dag_file = build_package_dag_file(package, dag_ids, run_id_var=run_id_var)
+        if separate_dags_dir:
+            dag_file = GeneratedFile(
+                relative_path=dag_subpath_from_relpath(Path(dag_file.relative_path)),
+                content=dag_file.content,
+                file_kind=dag_file.file_kind,
+            )
+        files.append((package, dag_file))
+    return files, diags
 
 
 def _dag_out_rel_path(prop: HierarchyProposal, *, separate_dags_dir: bool) -> Path:
@@ -353,9 +447,10 @@ def _external_dag_paths_under_dbt_dir(
     if dags_root == dbt_dir or not dags_root.is_relative_to(dbt_dir):
         return set()
     return {
-        (dags_root / _dag_out_rel_path(p, separate_dags_dir=True)).relative_to(dbt_dir)
+        (dags_root / dag_subpath_from_relpath(rel)).relative_to(dbt_dir)
         for p in props
-        if p.cosmos_dag_path and not p.skip
+        if not p.skip
+        for rel in _dag_paths(p)
     }
 
 
@@ -498,19 +593,9 @@ def _load_mappings_and_packages(
     )
     packages: list[PackageIR] = []
     for p in _read("packages", manifest.packages):
-        raw_text = p.read_text(encoding="utf-8")
-        if wanted_map_keys is None:
-            packages.append(PackageIR.model_validate_json(raw_text))
-            continue
-        raw = json.loads(raw_text)
-        pkg_folder = (
-            str(raw.get("mapping_folder_name") or raw.get("folder_name") or "DEFAULT")
-            .strip()
-            .lower()
-        )
-        pkg_map = str(raw.get("mapping_name") or "").strip().lower()
-        if (pkg_folder, pkg_map) in wanted_map_keys:
-            packages.append(PackageIR.model_validate(raw))
+        pkg = PackageIR.model_validate_json(p.read_text(encoding="utf-8"))
+        if wanted_map_keys is None or not wanted_map_keys.isdisjoint(package_mapping_keys(pkg)):
+            packages.append(pkg)
     return mappings, packages
 
 
@@ -567,9 +652,18 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    planned_mappings, planned_reusables, planned_packages = plan_ir_paths(
-        corpus, filename_fn=_safe_filename
-    )
+    try:
+        planned_mappings, planned_reusables, planned_packages = plan_ir_paths(
+            corpus, filename_fn=_safe_filename
+        )
+    except NameCollisionError:
+        duplicates = [d for d in corpus.diagnostics if d.code == "ODI-ING-015"]
+        if not duplicates:
+            raise
+        for dup in duplicates:
+            print(f"error: {dup.code}: {dup.message}", file=sys.stderr)
+        print("error: nothing was written; pass one export of each object.", file=sys.stderr)
+        return 2
 
     dbt_ver = detect_dbt_version()
     prompt_ver, prompt_hash = prompt_pack_metadata()
@@ -878,7 +972,7 @@ def _cmd_propose(args: argparse.Namespace) -> int:
             ambiguous_flow_control_components=ambiguous_fc,
         )
         prop_filename = proposal_filename(
-            prop.folder_name, prop.package_name or prop.mapping_name
+            prop.folder_name, prop.unit_name
         )
         name_registry.register(prop_filename, prop.artifact_id)
         proposal_id_registry.register(prop.proposal_id, prop.artifact_id)
@@ -965,6 +1059,7 @@ def _cmd_propose(args: argparse.Namespace) -> int:
             "skip_reason": prop.skip_reason or "-",
             "cosmos_dag": prop.cosmos_dag_path,
             "cosmos_dag_kind": prop.cosmos_dag_kind,
+            "package_dag": prop.package_dag_path or "-",
             "proposed_models": [
                 {
                     "layer": pm.layer,
@@ -1701,7 +1796,9 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         _validate_overrides_against_corpus(overrides, corpus_mappings, reusables=reusables)
         mappings = [m for m in corpus_mappings if m.artifact_id in needed_artifact_ids]
         wanted_map_keys = {mapping_package_key(m) for m in mappings}
-        packages = [p for p in packages if package_mapping_key(p) in wanted_map_keys]
+        packages = [
+            p for p in packages if not wanted_map_keys.isdisjoint(package_mapping_keys(p))
+        ]
     else:
         mappings, packages = _load_mappings_and_packages(ir_dir, artifact_ids=needed_artifact_ids)
     maps_by_id = {m.artifact_id: m for m in mappings}
@@ -1712,6 +1809,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
             p.mapping_name.strip().lower(),
         ): p
         for p in packages
+        if not p.multi_mapping
     }
     pkg_by_map = build_pkg_by_map(packages)
 
@@ -1870,6 +1968,23 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 all_diags.append(diag)
                 contested_diags_by_artifact.setdefault(prev_owner, []).append(diag)
                 contested_diags_by_artifact.setdefault(m.artifact_id, []).append(diag)
+
+    contested_packages: set[str] = set()
+    for multi_pkg in (p for p in packages if p.multi_mapping):
+        pkg_dag = package_dag_path(multi_pkg)
+        owner = f"package {multi_pkg.artifact_id}"
+        try:
+            path_registry.register(pkg_dag, owner)
+        except NameCollisionError as exc:
+            contested_packages |= {owner, path_registry.owner_of(pkg_dag) or "unknown"}
+            all_diags.append(
+                ConversionDiagnostic.from_code(
+                    "ODI-GEN-008",
+                    source_artifact=multi_pkg.artifact_id,
+                    target_path=pkg_dag,
+                    message=f"{exc} The package DAG is not written; rename one of them in ODI.",
+                )
+            )
 
     for diag, artifacts in _shared_task_model_diagnostics(
         [(m.artifact_id, prop) for _f, prop, m in approved]
@@ -2534,6 +2649,41 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 skipped_human += [str(p) for p in staging_summary.files_skipped_human_edit]
                 staging_dag_paths = [str(p) for p in staging_summary.files_written]
 
+            package_dag_files, package_dag_diags = _build_package_dags(
+                [
+                    p
+                    for p in packages
+                    if p.multi_mapping and f"package {p.artifact_id}" not in contested_packages
+                ],
+                converted={
+                    run[1].artifact_id: run[0]
+                    for run in completed_runs
+                    if Path(run[0].cosmos_dag_path).as_posix().lower() not in contested
+                },
+                loaded=[prop for _pf, prop in loaded_proposals],
+                sibling_dir=proposal_arg.parent if proposal_arg.is_file() else None,
+                dags_root=dags_root,
+                separate_dags_dir=dags_root != dbt_dir,
+                run_id_var=overrides.run_id_var,
+            )
+            project_diags.extend(package_dag_diags)
+            package_dag_paths: dict[tuple[str, str], list[str]] = {}
+            for multi_pkg, pkg_dag_file in package_dag_files:
+                pkg_summary = emit_files(
+                    dags_root,
+                    [pkg_dag_file],
+                    force=args.force,
+                    source_artifact=multi_pkg.artifact_id,
+                    name_registry=emitted_dag_registry,
+                )
+                project_diags.extend(pkg_summary.diagnostics)
+                total_written += len(pkg_summary.files_written)
+                total_unchanged += len(pkg_summary.files_unchanged)
+                skipped_human += [str(p) for p in pkg_summary.files_skipped_human_edit]
+                cosmos_emitted += len(pkg_summary.files_written) + len(pkg_summary.files_unchanged)
+                for key in package_mapping_keys(multi_pkg):
+                    package_dag_paths[key] = [str(p) for p in pkg_summary.files_written]
+
             used_hybrid_packs: set[str] = set()
             used_models: list[str] = []
             total_in_tokens = 0
@@ -2646,6 +2796,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 ]
                 if dbt_group_slice(prop)[1]:
                     emitted_paths += staging_dag_paths
+                emitted_paths += package_dag_paths.get(mapping_package_key(m), [])
                 ledger.record_conversion(
                     run_id,
                     artifact_id=m.artifact_id,
@@ -2697,8 +2848,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 for prop, _m, result, _det, _dbt_sum, _att, _use_h, _ms in completed_runs:
                     for gf in result.files:
                         expected_rel_paths.add(Path(gf.relative_path))
-                    if dags_root == dbt_dir and prop.cosmos_dag_path:
-                        expected_rel_paths.add(Path(prop.cosmos_dag_path))
+                    if dags_root == dbt_dir:
+                        expected_rel_paths.update(_dag_paths(prop))
                 staging_rel = _shared_staging_dag_rel_path(separate_dags_dir=dags_root != dbt_dir)
                 if dags_root == dbt_dir:
                     expected_rel_paths.add(staging_rel)
@@ -3539,12 +3690,12 @@ def _cmd_verify_drift(args: argparse.Namespace) -> int:
             print(f"error: IR directory not found: {args.ir_dir}", file=sys.stderr)
             return 2
         try:
-            mappings, _packages = _load_mappings_and_packages(ir_dir)
+            mappings, packages = _load_mappings_and_packages(ir_dir)
             reusables = _load_reusable_mappings(ir_dir)
         except (FileNotFoundError, ValueError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        ir_index = IrSourceIndex.from_ir(mappings, reusables)
+        ir_index = IrSourceIndex.from_ir(mappings, reusables, packages)
 
     report = audit_drift(
         dbt_dir,

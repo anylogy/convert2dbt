@@ -281,7 +281,7 @@ def test_cli_numeric_run_id_blocked_without_override_and_unblocked_with_run_id_v
     ast.parse(dag_ok)
     assert "informatica_fail_closed_guard" not in dag_ok
     assert "'workflow_run_id':" in dag_ok
-    assert "dag_run.id" in dag_ok
+    assert "dag_run.run_after" in dag_ok and "dag_run.id" not in dag_ok
 
     static_rep = validate_project_directory(
         dbt_ok, target_dialect="duckdb", schema_freeze=False
@@ -366,50 +366,18 @@ def _render_airflow_jinja(template_str: str, **ctx: Any) -> str:
 
 def test_numeric_run_id_airflow_expr_renders_integers_across_contexts() -> None:
     expr = numeric_run_id_airflow_expr("workflow_run_id")
+    run_after = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
 
-    assert (
-        _render_airflow_jinja(
-            expr,
-            dag_run=SimpleNamespace(id=42, conf={"workflow_run_id": 987654}),
-            logical_date=datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
-        )
-        == "987654"
-    )
-    assert (
-        _render_airflow_jinja(
-            expr,
-            dag_run=SimpleNamespace(id=42, conf={"workflow_run_id": 0}),
-            logical_date=datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
-        )
-        == "0"
-    )
+    def _render(conf: dict[str, Any] | None) -> str:
+        # Only what an Airflow 3 task gets: no dag_run.id, and no logical_date in the context.
+        return _render_airflow_jinja(expr, dag_run=SimpleNamespace(conf=conf, run_after=run_after))
 
-    assert (
-        _render_airflow_jinja(
-            expr,
-            dag_run=SimpleNamespace(id=42, conf={}),
-            logical_date=datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
-        )
-        == "42"
-    )
-    assert (
-        _render_airflow_jinja(
-            expr,
-            dag_run=SimpleNamespace(id=77, conf={"other_key": "abc"}),
-            logical_date=datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
-        )
-        == "77"
-    )
-
-    rendered_ts = _render_airflow_jinja(
-        expr,
-        dag_run=SimpleNamespace(id=None, conf={}),
-        logical_date=datetime(2026, 4, 1, 12, 0, tzinfo=UTC),
-    )
-    assert rendered_ts == str(int(datetime(2026, 4, 1, 12, 0, tzinfo=UTC).timestamp()))
-    assert int(rendered_ts) > 0
-
-    assert _render_airflow_jinja(expr, dag_run=None, logical_date=None) == "0"
+    assert _render({"workflow_run_id": 987654}) == "987654"
+    assert _render({"workflow_run_id": 0}) == "0"
+    for conf in (None, {}, {"other_key": "abc"}):
+        assert _render(conf) == str(int(run_after.timestamp()))
+    with pytest.raises(jinja2.UndefinedError):
+        _render_airflow_jinja(expr)
 
 
 def test_emit_cosmos_dag_wires_run_id_var_for_pure_and_mixed_dags() -> None:

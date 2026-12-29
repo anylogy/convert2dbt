@@ -25,9 +25,9 @@ from odi2dbt.core.io_safety import atomic_write_text
 from odi2dbt.core.naming import NameCollisionError
 from odi2dbt.core.strict_yaml import normalize_dialect
 from odi2dbt.models.config import OverridesConfig
-from odi2dbt.models.ir import MappingIR, PackageIR
+from odi2dbt.models.ir import MappingIR, PackageIR, package_mapping_keys
 from odi2dbt.models.proposal import HierarchyProposal
-from odi2dbt.propose.hierarchy_planner import mapping_package_key, package_mapping_key
+from odi2dbt.propose.hierarchy_planner import mapping_package_key
 
 APPROVAL_META_FIELDS: frozenset[str] = frozenset(
     {
@@ -122,6 +122,19 @@ def _canonical_sha256(payload: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+# Fields added after proposals were first signed. They are left out of the hash while unset, so
+# an approval given before the upgrade stays valid.
+_UNSET_PLAN_FIELDS = frozenset({"package_dag_path", "package_steps"})
+
+
+def _reviewed_plan(data: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        k: v
+        for k, v in data.items()
+        if k not in APPROVAL_META_FIELDS and (v or k not in _UNSET_PLAN_FIELDS)
+    }
+
+
 def compute_plan_sha256(proposal: HierarchyProposal | Mapping[str, Any]) -> str:
     """Compute the canonical SHA-256 of the reviewed proposal plan (excluding approval metadata)."""
     if isinstance(proposal, HierarchyProposal):
@@ -135,8 +148,7 @@ def compute_plan_sha256(proposal: HierarchyProposal | Mapping[str, Any]) -> str:
     else:
         raise TypeError(f"Unsupported proposal value: {type(proposal).__name__}")
 
-    plan_payload = {k: v for k, v in data.items() if k not in APPROVAL_META_FIELDS}
-    return _canonical_sha256(plan_payload)
+    return _canonical_sha256(_reviewed_plan(data))
 
 
 def compute_overrides_sha256(
@@ -334,6 +346,18 @@ def _reachable_reusables(mapping: MappingIR, index: ReusableMappingIndex) -> lis
     return [found[k] for k in sorted(found)]
 
 
+def _package_record(pkg: PackageIR) -> dict[str, Any]:
+    """Hashed content of a package; a single-mapping package hashes as it did before
+    ``multi_mapping`` existed, so an approval given before the upgrade stays valid."""
+    data = pkg.model_dump(mode="json", exclude=set(_IR_LOCATION_FIELDS))
+    if not pkg.multi_mapping:
+        del data["multi_mapping"]
+        for step in (*data["steps"], *data["aux_steps"]):
+            if step["mapping_folder_name"] is None:
+                del step["mapping_folder_name"]
+    return data
+
+
 def compute_ir_sha256(
     mapping: MappingIR,
     *,
@@ -354,7 +378,7 @@ def compute_ir_sha256(
             (
                 "package",
                 f"{pkg.folder_name or ''}/{pkg.package_name}",
-                pkg.model_dump(mode="json", exclude=exclude),
+                _package_record(pkg),
             )
         )
     for rm in sorted(reusable_mappings, key=lambda m: m.artifact_id):
@@ -380,7 +404,7 @@ def proposal_ir_binding(
 ) -> IrBinding:
     """Bind a proposal to its mapping IR, the packages that run it and the reusables it calls."""
     want = mapping_package_key(mapping)
-    own_packages = [p for p in packages if package_mapping_key(p) == want]
+    own_packages = [p for p in packages if want in package_mapping_keys(p)]
     reusables = _reachable_reusables(mapping, ReusableMappingIndex(reusable_mappings))
     return IrBinding(
         source_sha256=(mapping.source_sha256 or "").strip(),
@@ -420,8 +444,7 @@ def approval_request_path(proposal_path: Path) -> Path:
 
 
 def _plan_data(proposal: HierarchyProposal) -> dict[str, Any]:
-    data = proposal.model_dump(mode="json")
-    return {k: v for k, v in data.items() if k not in APPROVAL_META_FIELDS}
+    return _reviewed_plan(proposal.model_dump(mode="json"))
 
 
 def build_approval_request(

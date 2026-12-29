@@ -20,6 +20,7 @@ from odi2dbt.analyze.reusable import (
     should_use_shared_model,
 )
 from odi2dbt.analyze.scd2 import columns_with_role, scd2_input_mapping, scd_role
+from odi2dbt.core.escaping import one_line
 from odi2dbt.core.naming import NameRegistry, stable_stem
 from odi2dbt.core.scd2 import INPUT_SUFFIX, Scd2Target
 from odi2dbt.models.config import CdcWatermarkOverride, OverridesConfig
@@ -29,6 +30,8 @@ from odi2dbt.models.ir import (
     KnowledgeModuleIR,
     MappingIR,
     PackageIR,
+    PackageStepIR,
+    package_mapping_keys,
 )
 from odi2dbt.models.ir import (
     mapping_folder_key as mapping_folder_key,
@@ -151,14 +154,61 @@ def proposal_filename(folder_name: str | None, unit_name: str) -> str:
     return f"{stable_stem(folder_raw, unit_name)}.yml"
 
 
+def package_dag_path(package: PackageIR) -> str:
+    """Path of the DAG that starts the mapping DAGs of a package with several mappings."""
+    return f"airflow/dags/dag_package_{slugify(package.package_name)}.py"
+
+
+def package_steps_in_flow_order(package: PackageIR) -> list[PackageStepIR]:
+    """Every step after all the steps that lead to it; steps on a loop keep their export order."""
+    by_id = {s.step_id: s for s in package.steps}
+    waiting = {sid: 0 for sid in by_id}
+    nexts = {
+        s.step_id: [n for n in dict.fromkeys((s.ok_next_step, s.ko_next_step)) if n in by_id]
+        for s in package.steps
+    }
+    for targets in nexts.values():
+        for sid in targets:
+            waiting[sid] += 1
+    ready = [s.step_id for s in package.steps if not waiting[s.step_id]]
+    ordered: list[PackageStepIR] = []
+    while ready:
+        sid = ready.pop(0)
+        ordered.append(by_id[sid])
+        for nxt in nexts[sid]:
+            waiting[nxt] -= 1
+            if not waiting[nxt]:
+                ready.append(nxt)
+    done = {s.step_id for s in ordered}
+    return ordered + [s for s in package.steps if s.step_id not in done]
+
+
+def describe_package_steps(package: PackageIR) -> list[str]:
+    """One line for each step in flow order, for the reviewer of a package's mappings."""
+    names = {s.step_id: s.name for s in package.steps}
+    lines: list[str] = []
+    for step in package_steps_in_flow_order(package):
+        if step.step_type == "MAPPING":
+            what = f"mapping {step.mapping_name}" if step.mapping_name != step.name else "mapping"
+        else:
+            what = "variable step; its task fails until a person implements it"
+        flow = [
+            f"{label} {names.get(nxt, nxt)}"
+            for label, nxt in (("then", step.ok_next_step), ("on failure", step.ko_next_step))
+            if nxt
+        ]
+        lines.append(one_line(f"{step.name} ({what})" + (f": {', '.join(flow)}" if flow else "")))
+    return lines
+
+
 def build_pkg_by_map(packages: Sequence[PackageIR]) -> dict[tuple[str, str], PackageIR]:
     """Index packages by ``(folder_name.lower(), mapping_name.lower())``; fail closed on collision."""
     registry = NameRegistry(case_insensitive=True)
     pkg_by_map: dict[tuple[str, str], PackageIR] = {}
     for pkg in packages:
-        key = package_mapping_key(pkg)
-        registry.register(f"{key[0]}/{key[1]}", pkg.artifact_id)
-        pkg_by_map[key] = pkg
+        for key in package_mapping_keys(pkg):
+            registry.register(f"{key[0]}/{key[1]}", pkg.artifact_id)
+            pkg_by_map[key] = pkg
     return pkg_by_map
 
 
@@ -1311,9 +1361,13 @@ def build_hierarchy_proposal(
     graph = build_component_graph(mapping)
     folder_slug = slugify(mapping.folder_name or mapping.project_name or "default")
     map_slug = slugify(mapping.mapping_name)
-    pkg_slug = slugify(package.package_name) if package else (
-        slugify(mapping.package_name) if mapping.package_name else None
-    )
+    multi_package = package if package is not None and package.multi_mapping else None
+    if multi_package is not None:
+        pkg_slug = None  # each mapping of the package is a unit of its own
+    elif package is not None:
+        pkg_slug = slugify(package.package_name)
+    else:
+        pkg_slug = slugify(mapping.package_name) if mapping.package_name else None
     unit_slug = pkg_slug or map_slug
 
     models: list[ProposedModel] = []
@@ -1764,8 +1818,18 @@ def build_hierarchy_proposal(
     )
 
     folder_raw = mapping.folder_name or mapping.project_name or "DEFAULT"
-    unit_raw = package.package_name if package else (mapping.package_name or mapping.mapping_name)
-    aux_steps = [s.name for s in (package.aux_steps if package else [])]
+    if multi_package is not None:
+        unit_raw = mapping.mapping_name
+        unit_label = f"mapping {mapping.mapping_name} of package {multi_package.package_name}"
+        aux_steps = []  # the package DAG has them
+    elif package is not None:
+        unit_raw = package.package_name
+        unit_label = f"package {package.package_name}"
+        aux_steps = [s.name for s in package.aux_steps]
+    else:
+        unit_raw = mapping.package_name or mapping.mapping_name
+        unit_label = f"mapping {mapping.mapping_name}"
+        aux_steps = []
     dag_kind = "DbtTaskGroup" if (offload_tasks or aux_steps) else "DbtDag"
     proposal_id = f"prop_{stable_stem(folder_raw, unit_raw)}"
     cosmos_dag_path = f"airflow/dags/dag_{unit_slug}.py"
@@ -1808,12 +1872,14 @@ def build_hierarchy_proposal(
         selectors=[
             ProposedSelector(
                 name=unit_slug,
-                description=f"Migrated ODI {'package ' + package.package_name if package else 'mapping ' + mapping.mapping_name}",
+                description=f"Migrated ODI {unit_label}",
                 models=selector_models,
             )
         ],
         cosmos_dag_path=cosmos_dag_path,
         cosmos_dag_kind=dag_kind,
+        package_dag_path=package_dag_path(multi_package) if multi_package else None,
+        package_steps=describe_package_steps(multi_package) if multi_package else [],
         auxiliary_steps=aux_steps,
     )
 

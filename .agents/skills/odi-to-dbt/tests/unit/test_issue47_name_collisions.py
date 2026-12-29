@@ -682,8 +682,8 @@ def test_normalize_document_derives_package_folder_when_snp_package_omits_ifolde
         )
     )
     doc = load_odi_xml(xml_path)
-    maps, _reusables, pkg, _diags, accepted = normalize_document(doc)
-    assert accepted and len(maps) == 1 and pkg is not None
+    maps, _reusables, (pkg,), _diags, accepted = normalize_document(doc)
+    assert accepted and len(maps) == 1
     assert pkg.folder_name == "SALES"
     assert pkg.mapping_folder_name == "SALES"
     assert package_mapping_key(pkg) == ("sales", "map_load")

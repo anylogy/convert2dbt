@@ -49,13 +49,13 @@ By default, `odi2dbt` lowers `<%=odiRef.getSession("SESS_NO")%>` to `'{{ invocat
 When you explicitly set `run_id_var` in `overrides.yml` (for example `run_id_var: odi_sess_no`):
 
 - `<%=odiRef.getSession("SESS_NO")%>` lowers to `CAST({{ var('<run_id_var>') }} AS NUMBER(19))` on Oracle (or `CAST({{ var('<run_id_var>') }} AS BIGINT)` on DuckDB/Postgres/standard targets, `INT64` on BigQuery) without blocking or `TODO(odi2dbt)`.
-- The generated Airflow/Cosmos DAG (`cosmos_emitter.py`) passes a numeric run id into `ProjectConfig(dbt_vars={...})`, preferring `dag_run.conf.get('<run_id_var>')` when supplied by Control-M or a caller, then Airflow's monotonic metadata DB integer `dag_run.id`, and finally `logical_date.timestamp() | int` for unpersisted test runs.
+- The generated Airflow/Cosmos DAG (`cosmos_emitter.py`) passes a numeric run id into `ProjectConfig(dbt_vars={...})`, preferring `dag_run.conf.get('<run_id_var>')` when supplied by Control-M or a caller, then the start second of the DAG run (`dag_run.run_after` as a Unix timestamp), which stays the same for every task and retry of the run.
 - `dbt_project.yml` registers `<run_id_var>: 0` so offline `validate` and `dbt compile` pass without extra dbt vars.
 
 Trade-offs to review before enabling `run_id_var`:
 
 - The value comes from Airflow (or `dag_run.conf`), not from the ODI work repository `SNP_SESSION` sequence, so session numbers will differ from legacy ODI runs during dual-run parity reconciliation (exclude audit session-id columns or supply a fixed value in `dag_run.conf` or `dbt run --vars` when reconciling).
-- If `dag_run.id` is unavailable (for example `airflow tasks test`), the `logical_date` epoch-second fallback is not unique across same-second runs and exceeds 32-bit `INTEGER` after 2038; pass an explicit sequence/order id in `dag_run.conf` when strict 32-bit uniqueness or cross-environment monotonicity is required.
+- The start second is the same for two runs that start in the same second, also in different DAGs, and exceeds 32-bit `INTEGER` after 2038; pass an explicit sequence/order id in `dag_run.conf` when strict 32-bit uniqueness or cross-environment monotonicity is required.
 - Running `dbt run` manually outside Airflow without `dbt run --vars '{"<run_id_var>": <integer>}'` falls back to the `0` entry in `dbt_project.yml`; always pass dbt vars on manual runs (or remove the default after validation if you prefer bare CLI runs to fail closed).
 
 ### SCD Type 2 Targets (`scd2_targets`)
