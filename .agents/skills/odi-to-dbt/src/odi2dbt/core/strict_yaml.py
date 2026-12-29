@@ -9,6 +9,10 @@ from typing import Any
 
 import yaml
 
+# The dialects that `--target-dialect` accepts. DuckDB runs the generated SQL locally and in tests.
+TARGET_DIALECTS: tuple[str, ...] = ("oracle", "duckdb")
+
+# The dialects that the parser and generator know, for example as the source of a SQL override.
 SUPPORTED_DIALECTS: tuple[str, ...] = (
     "oracle",
     "postgres",

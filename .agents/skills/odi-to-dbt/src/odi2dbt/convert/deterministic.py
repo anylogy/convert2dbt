@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -291,6 +291,21 @@ class _Lowering:
     cte_owners: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass
+class _BlockedItem:
+    """An EXPRESSION attribute that could not be converted, before its users are known."""
+
+    name: str
+    alias: str
+    placeholder: str
+    errors: list[ConversionDiagnostic]
+
+
+def _blocked_item_token(index: int) -> str:
+    """Stand-in for a blocked attribute. XML cannot hold NUL, so no export text can match it."""
+    return f"\x00{index}\x00"
+
+
 class DeterministicOdiEngine:
     """Deterministic Tier 1 ODI 12c -> dbt-core v1 ConversionEngine."""
 
@@ -374,6 +389,7 @@ class DeterministicOdiEngine:
             if (v.get("name") or "").strip()
         }
         self._blocked_refreshed_vars: set[str] = set()
+        self._blocked_items: list[_BlockedItem] = []
         files: list[GeneratedFile] = []
         self._extra_files: list[GeneratedFile] = []
         prov_header = _provenance_sql_header(mapping_ir)
@@ -1077,6 +1093,8 @@ class DeterministicOdiEngine:
             if p not in seen_paths:
                 seen_paths.add(p)
                 files.append(ef)
+
+        files = self._resolve_blocked_items(files)
 
         shared = {
             "sources": sources_by_schema,
@@ -1820,12 +1838,79 @@ class DeterministicOdiEngine:
             if a.expression is None and a.parsed_expression is None:
                 sql = self._block(comp.name, f"expression attribute {a.name} has no expression")
             else:
+                before = len(self._diags)
                 sql = self._translate_attr(a, flow.scope(), comp.name).sql
+                errors = [d for d in self._diags[before:] if d.severity == ErrorSeverity.ERROR]
+                if errors and not getattr(self, "_is_reusable_ctx", False):
+                    self._blocked_items.append(
+                        _BlockedItem(f"{comp.name}.{a.name}", alias, sql, errors)
+                    )
+                    sql = _blocked_item_token(len(self._blocked_items) - 1)
             items.append(f"{sql} as {alias}")
             cols[(comp.name.upper(), a.name.upper())] = alias
         cte = self._cte_name(comp.name, "exp")
         low.ctes.append((cte, "select\n    " + ",\n    ".join(items) + f"\nfrom {flow.relation}"))
         low.flows[comp.name] = _Flow(cte, cols)
+
+    def _resolve_blocked_items(self, files: list[GeneratedFile]) -> list[GeneratedFile]:
+        """Block only the models that use a blocked EXPRESSION attribute.
+
+        ODI leaves an attribute that no target reads out of the SQL it generates. A model that
+        does not read the attribute carries NULL for it. A model with any other blocker keeps
+        every placeholder, because its missing logic could read the attribute.
+        """
+        if not self._blocked_items:
+            return files
+        models = [f for f in files if f.file_kind == "sql_model"]
+        open_review = {
+            id(f): TODO_MARKER in f.content or "select distinct *" in f.content for f in models
+        }
+        used_somewhere: set[int] = set()
+        left_out: dict[int, list[str]] = {}
+        contents = {id(f): f.content for f in files}
+        for i, item in enumerate(self._blocked_items):
+            token = _blocked_item_token(i)
+            name_re = re.compile(rf"(?<![\w$#]){re.escape(item.alias)}(?![\w$#])", re.IGNORECASE)
+            reads = {
+                id(f): open_review[id(f)]
+                or bool(name_re.search(f.content.replace(f"{token} as {item.alias}", "")))
+                for f in models
+            }
+            for f in models:
+                if token not in f.content:
+                    continue
+                # The marts select from a shared intermediate model by the same column names.
+                shared = Path(f.relative_path).name.startswith("int_")
+                if reads[id(f)] or (shared and any(reads.values())):
+                    used_somewhere.add(i)
+                    value = item.placeholder
+                else:
+                    left_out.setdefault(i, []).append(Path(f.relative_path).stem)
+                    value = (
+                        "null /* not used by this model, so not converted: "
+                        f"{_comment_safe(item.name)} */"
+                    )
+                contents[id(f)] = contents[id(f)].replace(token, value)
+        resolved = {
+            id(d)
+            for i, item in enumerate(self._blocked_items)
+            if i in left_out and i not in used_somewhere
+            for d in item.errors
+        }
+        self._diags = [d for d in self._diags if id(d) not in resolved]
+        for i, stems in left_out.items():
+            self._diag(
+                "ODI-GEN-016",
+                self._blocked_items[i].name,
+                f"Attribute '{self._blocked_items[i].name}' could not be converted, but no column, "
+                f"filter or join of {', '.join(sorted(stems))} reads it; the model carries NULL "
+                "for it.",
+            )
+        return [
+            f if contents[id(f)] == f.content
+            else replace(f, content=contents[id(f)])
+            for f in files
+        ]
 
     def _lower_distinct(self, low: _Lowering, comp: ComponentIR, _ups: list[str]) -> None:
         flow = self._single_input(low, comp)

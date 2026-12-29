@@ -784,12 +784,12 @@ def test_input_port_defaultvalue_expression_honours_null_replacement_in_duckdb()
 @pytest.mark.parametrize(
     ("default_expr", "referenced"),
     [
-        ("ERROR('null not allowed')", True),
-        ("ERROR('null not allowed')", False),
+        ("ABORT('null not allowed')", True),
+        ("ABORT('null not allowed')", False),
         ("'not_a_number'", True),
     ],
 )
-def test_input_port_defaultvalue_error_or_type_mismatch_blocks(
+def test_input_port_defaultvalue_abort_or_type_mismatch_blocks(
     default_expr: str, referenced: bool
 ) -> None:
     out_expr = "AMT + 1" if referenced else "ID"

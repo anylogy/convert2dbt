@@ -162,8 +162,8 @@ def test_cli_run_never_writes_planted_secrets(
     assert sign_approval_requests(Path(prop))
     assert run(["approve", "--proposal", prop, *st]) == 0
     convert = ["convert", "--proposal", prop, "--ir-dir", ir, "--dbt-dir", dbt, *st]
-    assert run([*convert, "--target-dialect", "postgres"]) == 1
-    run(["validate", "--dbt-dir", dbt, "--target-dialect", "postgres", *st])
+    assert run([*convert, "--target-dialect", "duckdb"]) == 1
+    run(["validate", "--dbt-dir", dbt, "--target-dialect", "duckdb", *st])
     assert run(["inspect", "--ir-dir", ir, "--mapping", "m_employees_load", *st[2:]]) == 0
     assert run(["status", *st]) == 0
 

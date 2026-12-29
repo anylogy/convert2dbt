@@ -106,12 +106,12 @@ Skip dormant mappings only after the user agrees.
 
 ```bash
 odi2dbt propose --ir-dir .odi2dbt/ir [--mapping <name> | --package <name>] \
-  --target-dialect <oracle|postgres|duckdb|snowflake|bigquery|spark|hive|trino|teradata|tsql> \
+  --target-dialect <oracle|duckdb> \
   --schema-freeze true [--overrides overrides.yml] [--force] \
   --out-proposal .odi2dbt/proposals --state-db .odi2dbt/state.db --format md
 ```
 
-`--target-dialect` is required explicitly on `propose`, `convert`, and `validate` (no silent default; unknown dialects are rejected).
+`--target-dialect` is required explicitly on `propose`, `convert`, and `validate` (no silent default). It accepts `oracle` and `duckdb` (DuckDB is for local test runs).
 Take the mapping or package name from the ingest or assess output; with neither flag, propose plans every mapping.
 Each proposal is written to `.odi2dbt/proposals/<folder>__<package_or_mapping>__<hash>.yml` (using the package name for single-mapping packages and the mapping name for standalone mappings, with an 8-hex raw-input hash suffix to prevent name collisions).
 The Markdown output is the review document: show it to the user, including the keys, selectors and every review blocker.

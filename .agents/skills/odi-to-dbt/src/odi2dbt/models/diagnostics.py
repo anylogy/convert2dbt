@@ -170,6 +170,11 @@ DIAGNOSTIC_REGISTRY: dict[str, tuple[ErrorKind, ErrorSeverity, str]] = {
         ErrorSeverity.WARNING,
         "An SCD Type 2 table is built from a dbt snapshot, as recorded in overrides.yml scd2_targets; load the existing history before the first run.",
     ),
+    "ODI-GEN-016": (
+        ErrorKind.GENERATION,
+        ErrorSeverity.INFO,
+        "An EXPRESSION attribute could not be converted, but the model does not read it; the model carries NULL for it.",
+    ),
     "ODI-SED-001": (
         ErrorKind.GENERATION,
         ErrorSeverity.INFO,
