@@ -3390,6 +3390,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
             fields=_parse_fields(args.fields),
             list_keys=(
                 "failing",
+                "coverage_by_folder",
                 "recent_runs",
                 "proposals",
                 "conversions",

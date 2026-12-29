@@ -15,6 +15,7 @@ from signing_helpers import sign_proposal
 
 from odi2dbt.cli import main
 from odi2dbt.convert.blocking import todo_codes
+from odi2dbt.core.coverage import summarize_coverage
 from odi2dbt.models.proposal import HierarchyProposal
 from odi2dbt.validate.dag_gate import collect_dag_paths, inspect_dags, provenance_unit
 
@@ -235,6 +236,21 @@ def _snapshot_fixture(xml_path: Path, work_dir: Path) -> dict[str, Any]:
     return {"dialects": dialects_entry, "ingest": ingest_entry}
 
 
+def _corpus_coverage(fixtures: dict[str, Any]) -> dict[str, Any]:
+    """Coverage per dialect over the whole corpus, so a diff shows how the yield changed."""
+    out: dict[str, Any] = {}
+    for dialect in DIALECTS:
+        conversions: dict[str, str] = {}
+        for fname, fixture in fixtures.items():
+            entry = fixture["dialects"][dialect]
+            for aid, row in entry["mappings"].items():
+                conversions[f"{fname}/{aid}"] = row["status"]
+        out[dialect], _ = summarize_coverage(
+            conversions, conversions=conversions, routes={}
+        )
+    return out
+
+
 def _build_corpus_snapshot(odi_fixtures_dir: Path, tmp_path: Path) -> dict[str, Any]:
     xml_files = sorted(
         (p for p in odi_fixtures_dir.iterdir() if p.is_file() and p.suffix.lower() == ".xml"),
@@ -244,7 +260,11 @@ def _build_corpus_snapshot(odi_fixtures_dir: Path, tmp_path: Path) -> dict[str, 
     fixtures: dict[str, Any] = {}
     for idx, xml_path in enumerate(xml_files):
         fixtures[xml_path.name] = _snapshot_fixture(xml_path, tmp_path / f"fixture_{idx}")
-    return {"dialects": list(DIALECTS), "fixtures": fixtures}
+    return {
+        "coverage": _corpus_coverage(fixtures),
+        "dialects": list(DIALECTS),
+        "fixtures": fixtures,
+    }
 
 
 def _format_snapshot(snapshot: dict[str, Any]) -> str:
@@ -274,6 +294,12 @@ def _diff_diag_counts(
 
 def _format_snapshot_diff(expected: dict[str, Any], actual: dict[str, Any]) -> str:
     summary: list[str] = []
+    exp_cov, act_cov = expected.get("coverage", {}), actual.get("coverage", {})
+    for dialect in sorted(set(exp_cov) | set(act_cov)):
+        old, new = exp_cov.get(dialect, {}), act_cov.get(dialect, {})
+        for key in sorted(set(old) | set(new)):
+            if old.get(key) != new.get(key):
+                summary.append(f"~ coverage [{dialect}] {key}: {old.get(key)} -> {new.get(key)}")
     exp_fixtures = expected.get("fixtures", {})
     act_fixtures = actual.get("fixtures", {})
 

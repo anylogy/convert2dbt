@@ -1,4 +1,30 @@
 {
+  "coverage": {
+    "duckdb": {
+      "blocked": 2,
+      "converted": 0,
+      "converted_pct": 0.0,
+      "dormant": 0,
+      "manual_redesign": 0,
+      "mappings": 2,
+      "offloaded": 0,
+      "pending": 0,
+      "verified": 0,
+      "verified_pct": 0.0
+    },
+    "oracle": {
+      "blocked": 2,
+      "converted": 0,
+      "converted_pct": 0.0,
+      "dormant": 0,
+      "manual_redesign": 0,
+      "mappings": 2,
+      "offloaded": 0,
+      "pending": 0,
+      "verified": 0,
+      "verified_pct": 0.0
+    }
+  },
   "dialects": [
     "duckdb",
     "oracle"

@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 import yaml
 
+from inf2dbt.core.coverage import summarize_coverage
 from inf2dbt.core.human_signature import (
     APPROVAL_NAMESPACE,
     SIGNOFF_NAMESPACE,
@@ -1589,6 +1590,24 @@ class StateLedger:
             "SELECT rowid FROM runs WHERE run_id = ?", (run_id,)
         ).fetchone()
         return int(row["rowid"]) if row else 0
+
+    def coverage(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """(overall, per folder) coverage of every mapping ingested into this ledger."""
+        mapping_ids = [
+            str(r["artifact_id"])
+            for r in self._conn.execute(
+                "SELECT DISTINCT artifact_id FROM source_artifacts WHERE object_type = 'MAPPING'"
+            )
+        ]
+        # Later rows overwrite earlier ones, so each artifact keeps its latest route.
+        routes = {
+            str(r["artifact_id"]): str(r["route"])
+            for r in self._conn.execute("SELECT artifact_id, route FROM assessments ORDER BY rowid")
+        }
+        conversions = {
+            str(c["artifact_id"]): str(c["status"]) for c in self._latest_conversions()
+        }
+        return summarize_coverage(mapping_ids, conversions=conversions, routes=routes)
 
     def _latest_conversions(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(

@@ -220,6 +220,9 @@ When the user has signed it, run the same `signoff` command again to record `VER
 The signer must not be a person who approved the model, unless the operator's policy allows it.
 A `VERIFIED` model becomes `INVALIDATED` when any file in its manifest changes, the stored reconcile config of a signed run changes, a later reconcile or validate fails, or the model is converted again.
 `signoff` exits 0 on `VERIFIED`, 1 when a gate or the signature is refused or a signature is still required, and 2 on invalid arguments.
+`status` also reports `coverage` (and `coverage_by_folder`): every ingested mapping counted once as `verified`, `converted`, `blocked`, `offloaded`, `manual_redesign`, `dormant` or `pending`, with `converted_pct` and `verified_pct` of all ingested mappings.
+It covers the whole state database, whatever `--run-id` or `--wave` says, and files that `ingest` rejected are not in it.
+Report `verified_pct` as the migration progress; a `converted` mapping is not proven yet.
 `status` reports `ledger_integrity: BROKEN` when a recorded approval or sign-off was changed or removed; then no approval or sign-off counts until the operator restores the state database from a backup.
 
 ## Stop and Ask
