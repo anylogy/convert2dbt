@@ -8,6 +8,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from test_issue38_transformations import _c, _p, _render_sql
 
 from inf2dbt.analyze.complexity import assess_mapping
 from inf2dbt.analyze.fixed_width import (
@@ -26,7 +27,6 @@ from inf2dbt.ingest.xml_loader import load_powermart_xml
 from inf2dbt.models.config import OverridesConfig, ProjectConfig
 from inf2dbt.models.ir import MappingIR, NodeIR
 from inf2dbt.propose.hierarchy_planner import plan_corpus_hierarchies
-from tests.unit.test_issue38_transformations import _c, _p, _render_sql
 
 FIXTURES = Path(__file__).resolve().parents[5] / "tests" / "fixtures" / "informatica"
 KEY = "HR/PAY"
