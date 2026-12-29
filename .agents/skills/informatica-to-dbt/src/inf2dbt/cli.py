@@ -95,7 +95,7 @@ from inf2dbt.core.naming import NameRegistry
 from inf2dbt.core.parallel import map_ordered, resolve_jobs
 from inf2dbt.core.redaction import operator_gate_problem
 from inf2dbt.core.strict_yaml import (
-    SUPPORTED_DIALECTS,
+    TARGET_DIALECTS,
     load_yaml_strict,
     parse_strict_bool,
     validate_override_usage,
@@ -3751,8 +3751,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_convert.add_argument(
         "--target-dialect",
         required=True,
-        choices=SUPPORTED_DIALECTS,
-        help=f"Target SQL dialect ({', '.join(SUPPORTED_DIALECTS)}).",
+        choices=TARGET_DIALECTS,
+        help=f"Target SQL dialect ({', '.join(TARGET_DIALECTS)}).",
     )
     p_convert.add_argument("--dbt-dir", required=True, help="Target dbt-core v1 output dir.")
     p_convert.add_argument("--airflow-dags-dir", default=None, help="Airflow DAG output dir.")
@@ -3870,8 +3870,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate.add_argument(
         "--target-dialect",
         required=True,
-        choices=SUPPORTED_DIALECTS,
-        help=f"Target SQL dialect ({', '.join(SUPPORTED_DIALECTS)}).",
+        choices=TARGET_DIALECTS,
+        help=f"Target SQL dialect ({', '.join(TARGET_DIALECTS)}).",
     )
     p_validate.add_argument(
         "--schema-freeze", type=_parse_bool, default=True, help="Enforce <TARGETFIELD> parity."

@@ -12,6 +12,7 @@ from odi2dbt.core.naming import (
 from odi2dbt.core.strict_yaml import (
     DIALECT_ALIASES,
     SUPPORTED_DIALECTS,
+    TARGET_DIALECTS,
     DuplicateKeyError,
     ambiguous_bare_components,
     load_yaml_strict,
@@ -23,6 +24,7 @@ from odi2dbt.core.strict_yaml import (
 __all__ = [
     "DIALECT_ALIASES",
     "SUPPORTED_DIALECTS",
+    "TARGET_DIALECTS",
     "DuplicateKeyError",
     "NameCollisionError",
     "NameRegistry",

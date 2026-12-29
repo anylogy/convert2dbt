@@ -48,7 +48,7 @@ def _approved_project(tmp_path: Path) -> tuple[list[str], list[str]]:
     for p in Path(prop).glob("*.yml"):
         approve_proposal_file(p, ir_dir=Path(ir))
     convert = [
-        "convert", "--proposal", prop, "--ir-dir", ir, "--target-dialect", "postgres",
+        "convert", "--proposal", prop, "--ir-dir", ir, "--target-dialect", "duckdb",
         "--dbt-dir", str(tmp_path / "dbt"), "--mode", "hybrid",
         "--llm-base-url", GATEWAY_URL, "--allowed-api-hosts", GATEWAY_HOST,
     ]  # fmt: skip
@@ -141,7 +141,7 @@ def test_unsafe_flag_alone_is_refused_before_any_request(
 def test_validate_external_egress_flag_needs_the_operator_setting(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    argv = ["validate", "--dbt-dir", str(tmp_path / "dbt"), "--target-dialect", "postgres"]
+    argv = ["validate", "--dbt-dir", str(tmp_path / "dbt"), "--target-dialect", "duckdb"]
     argv.append("--allow-external-egress")
     assert main(argv) == 2
     assert "LLM_ALLOW_EXTERNAL_EGRESS=1" in capsys.readouterr().err

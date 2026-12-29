@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from inf2dbt.core.strict_yaml import (
     SUPPORTED_DIALECTS,
+    TARGET_DIALECTS,
     DuplicateKeyError,
     load_yaml_strict,
     parse_strict_bool,
@@ -12,6 +13,7 @@ from inf2dbt.core.strict_yaml import (
 
 __all__ = [
     "SUPPORTED_DIALECTS",
+    "TARGET_DIALECTS",
     "DuplicateKeyError",
     "load_yaml_strict",
     "parse_strict_bool",

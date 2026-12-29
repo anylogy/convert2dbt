@@ -88,7 +88,7 @@ from odi2dbt.core.parallel import map_ordered, resolve_jobs
 from odi2dbt.core.redaction import operator_gate_problem
 from odi2dbt.core.strict_yaml import (
     DIALECT_ALIASES,
-    SUPPORTED_DIALECTS,
+    TARGET_DIALECTS,
     DuplicateKeyError,
     ambiguous_bare_components,
     load_yaml_strict,
@@ -3872,7 +3872,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-dialect",
         required=True,
         type=_dialect_arg,
-        choices=SUPPORTED_DIALECTS,
+        choices=TARGET_DIALECTS,
         help="Target SQL dialect",
     )
     p_prop.add_argument(
@@ -3936,7 +3936,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-dialect",
         required=True,
         type=_dialect_arg,
-        choices=SUPPORTED_DIALECTS,
+        choices=TARGET_DIALECTS,
         help="Target SQL dialect",
     )
     p_conv.add_argument("--dbt-dir", required=True, help="Output dbt-core v1 project directory")
@@ -4038,7 +4038,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-dialect",
         required=True,
         type=_dialect_arg,
-        choices=SUPPORTED_DIALECTS,
+        choices=TARGET_DIALECTS,
         help="Target SQL dialect",
     )
     p_val.add_argument(

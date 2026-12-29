@@ -130,10 +130,10 @@ def test_changed_configuration_converts_again(ws: Workspace, calls: list[str]) -
 
 def test_other_dialect_converts_again(ws: Workspace, calls: list[str]) -> None:
     shutil.rmtree(ws.proposals)
-    ws.propose("postgres")
-    ws.convert("--target-dialect", "postgres", "--force")
+    ws.propose("oracle")
+    ws.convert("--target-dialect", "oracle", "--force")
     assert len(calls) == 2
-    ws.assert_same_as_fresh("--target-dialect", "postgres")
+    ws.assert_same_as_fresh("--target-dialect", "oracle")
 
 
 @pytest.mark.parametrize("fingerprint", ["another tool version", ""])

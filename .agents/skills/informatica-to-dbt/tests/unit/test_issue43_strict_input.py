@@ -13,7 +13,7 @@ from signing_helpers import approve_proposal_file, cli_approve
 from inf2dbt.cli import build_parser, main
 from inf2dbt.convert.dbt_packages import check_project_packages
 from inf2dbt.core import (
-    SUPPORTED_DIALECTS,
+    TARGET_DIALECTS,
     DuplicateKeyError,
     load_yaml_strict,
     parse_strict_bool,
@@ -205,7 +205,7 @@ def test_cli_schema_freeze_rejects_typo_ture(
     capsys: pytest.CaptureFixture[str],
     subcmd: str,
 ) -> None:
-    argv = [subcmd, "--target-dialect", "postgres", "--dbt-dir", str(tmp_path / "dbt")]
+    argv = [subcmd, "--target-dialect", "duckdb", "--dbt-dir", str(tmp_path / "dbt")]
     if subcmd == "convert":
         argv.extend(["--proposal", str(tmp_path / "prop.yml")])
     argv.extend(["--schema-freeze", "ture"])
@@ -328,15 +328,7 @@ def test_target_dialect_is_required_with_choices_on_convert_and_validate(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert SUPPORTED_DIALECTS == (
-        "postgres",
-        "duckdb",
-        "oracle",
-        "teradata",
-        "spark",
-        "trino",
-        "tsql",
-    )
+    assert TARGET_DIALECTS == ("oracle", "duckdb")
 
     parser = build_parser()
     subparsers = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
@@ -345,7 +337,7 @@ def test_target_dialect_is_required_with_choices_on_convert_and_validate(
             a for a in subparsers.choices[cmd]._actions if "--target-dialect" in a.option_strings
         )
         assert td_action.required is True
-        assert tuple(td_action.choices or ()) == SUPPORTED_DIALECTS
+        assert tuple(td_action.choices or ()) == TARGET_DIALECTS
 
     with pytest.raises(SystemExit) as exc_conv:
         main(["convert", "--proposal", str(tmp_path / "p.yml"), "--dbt-dir", str(tmp_path / "d")])
@@ -457,7 +449,7 @@ def test_not_run_exits_1_consistently_for_reconcile_and_validate(
             "--dbt-dir",
             str(dbt_dir),
             "--target-dialect",
-            "postgres",
+            "duckdb",
             "--schema-freeze",
             "true",
             "--state-db",
@@ -579,7 +571,7 @@ def test_cli_propose_and_convert_reject_unmatched_override_keys(
             "--ir-dir",
             str(ir_dir),
             "--target-dialect",
-            "postgres",
+            "duckdb",
             "--dbt-dir",
             str(dbt_out),
             "--overrides",
@@ -642,7 +634,7 @@ def test_cli_propose_and_convert_accept_matched_overrides_round_trip(
             "--ir-dir",
             str(ir_dir),
             "--target-dialect",
-            "postgres",
+            "duckdb",
             "--dbt-dir",
             str(dbt_dir),
             "--overrides",

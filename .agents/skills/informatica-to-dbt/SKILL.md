@@ -125,7 +125,7 @@ The operator sets up the trust directory and the signing keys ([references/airga
 
 ```bash
 inf2dbt convert --proposal .inf2dbt/proposals/<workflow>.yml --ir-dir .inf2dbt/ir \
-  --target-dialect <postgres|duckdb|oracle|teradata|spark|trino|tsql> --dbt-dir <dbt project dir> \
+  --target-dialect <oracle|duckdb> --dbt-dir <dbt project dir> \
   [--airflow-dags-dir <dags dir>] [--overrides overrides.yml] --mode deterministic \
   --schema-freeze true --packages-mode local [--hop-project-dir <dir>] \
   [--hop-run-script <path>] [--hop-run-config <name>] \
@@ -137,7 +137,7 @@ inf2dbt convert --proposal .inf2dbt/proposals/<workflow>.yml --ir-dir .inf2dbt/i
 The `--airflow-dbt-project-path`, `--airflow-dbt-executable`, `--airflow-profiles-yml` and `--airflow-dbt-target` flags say where the generated DAGs find the dbt project, the dbt executable, `profiles.yml` and the target on the Airflow workers; ask the user for them and never let anyone edit the DAG files by hand ([references/airgap-deployment.md](references/airgap-deployment.md)).
 
 `--proposal` also takes the proposal directory.
-`--target-dialect` is required on `convert` and `validate` and accepts only the supported dialects (`postgres`, `duckdb`, `oracle`, `teradata`, `spark`, `trino`, `tsql`).
+`--target-dialect` is required on `convert` and `validate` and accepts `oracle` and `duckdb` (DuckDB is for local test runs).
 Exit code 0 means every mapping is `CONVERTED` with zero `ERROR` diagnostics.
 Exit code 1 means the proposal was refused (`status: REFUSED`, `INF-GEN-007`), a mapping is `PARTIAL` or `FAILED`, a file could not be written cleanly, or any `ERROR` diagnostic occurred; an uncaught CLI error also prints `error: ...` to stderr and exits 1 (argparse usage errors exit 2).
 `--packages-mode local` copies the vendored `dbt_utils`, `audit_helper` and `audit_helper_ext` into the project, so `dbt deps` needs no network.
@@ -166,7 +166,7 @@ Then trigger `inf2dbt__shared_staging` once per deployment ([references/airgap-d
 inf2dbt verify-drift --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>] \
   [--ir-dir .inf2dbt/ir] --format <toon|json|md>
 inf2dbt validate --dbt-dir <dbt project dir> [--airflow-dags-dir <dags dir>] --ir-dir .inf2dbt/ir \
-  --target-dialect <postgres|duckdb|oracle|teradata|spark|trino|tsql> --offline-stubs [--dbt-compile] [--dbt-executable <path>] \
+  --target-dialect <oracle|duckdb> --offline-stubs [--dbt-compile] [--dbt-executable <path>] \
   [--timeout 900] [--recce] [--jobs 8] --packages-mode local --state-db .inf2dbt/state.db --format toon
 inf2dbt reconcile --config reconcile_config.yml --dbt-dir <dbt project dir> \
   --engine <duckdb|oracle|reladiff|audit-helper-ext> --tier all [--duckdb-path <file.duckdb>] [--oracle-dsn <dsn>] \

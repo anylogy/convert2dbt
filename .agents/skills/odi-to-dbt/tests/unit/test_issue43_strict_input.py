@@ -14,7 +14,7 @@ from odi2dbt.convert.dbt_packages import check_project_packages
 from odi2dbt.convert.dialects import resolve_target_datatype
 from odi2dbt.convert.expr_translator import _normalize_dialect, translate_odi_expression
 from odi2dbt.core.strict_yaml import (
-    SUPPORTED_DIALECTS,
+    TARGET_DIALECTS,
     DuplicateKeyError,
     load_yaml_strict,
     normalize_dialect,
@@ -409,7 +409,7 @@ def test_cli_parser_requires_target_dialect_with_supported_choices() -> None:
         sub = subparsers.choices[cmd]
         act = next(a for a in sub._actions if "--target-dialect" in a.option_strings)
         assert act.required is True
-        assert tuple(act.choices or ()) == SUPPORTED_DIALECTS
+        assert tuple(act.choices or ()) == TARGET_DIALECTS
 
 
 @pytest.mark.parametrize(
@@ -543,7 +543,7 @@ def test_convert_refuses_target_dialect_mismatch_with_proposal(
             "--dbt-dir",
             str(dbt_dir),
             "--target-dialect",
-            "postgres",
+            "oracle",
             "--state-db",
             str(state_db),
             "--format",
