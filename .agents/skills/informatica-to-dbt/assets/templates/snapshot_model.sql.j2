@@ -5,7 +5,7 @@
         target_schema='snapshots',
         unique_key={{ unique_key | tojson }},
         strategy='check',
-        check_cols={{ check_cols | tojson if check_cols else "'all'" }}
+        check_cols={{ check_cols | tojson if check_cols is defined and check_cols else "'all'" }}
     )
 {% raw %}}}{% endraw %}
 

@@ -23,6 +23,8 @@ INPUT_TAG = "scd2_input"
 SNAPSHOT_TAG = "scd2"
 HISTORY_TAG = "scd2_history"
 _COLUMN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_$#]*")
+# The value lands in generated SQL, which dbt renders as Jinja.
+_FLAG_VALUE_RE = re.compile(r"[A-Za-z0-9_ .+-]{1,30}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -62,10 +64,11 @@ class Scd2Target(BaseModel):
             not isinstance(value, list)
             or len(value) != 2
             or any(isinstance(v, bool) or not isinstance(v, (str, int)) for v in value)
-            or value[0] == value[1]
+            or any(not _FLAG_VALUE_RE.fullmatch(str(v)) for v in value)
+            or str(value[0]) == str(value[1])
         ):
             raise ValueError(
-                "current_flag_values needs two different values, [current, expired], "
+                "current_flag_values needs two different plain values, [current, expired], "
                 'such as ["Y", "N"] (quote Y and N)'
             )
         return [str(v) for v in value]
